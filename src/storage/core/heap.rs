@@ -5143,9 +5143,7 @@ impl HeapFile {
         // Initialize every advertised page. Recovery can repair these pages
         // from their WAL baseline; zero pages below the frontier are corrupt.
         for id in old..n {
-            let mut image = Page::new().encode_into_owned();
-            stamp_page_owner(&mut image, &self.file_key.owner, id);
-            refresh_page_checksum(&mut image);
+            let mut image = Page::new().encode_into_owned_for_page(0, &self.file_key.owner, id);
             let lsn = if let Some(lsn) = reduced_extent_lsn {
                 lsn
             } else if self.durability() == DurabilityMode::Memory {
@@ -5749,7 +5747,7 @@ impl HeapFile {
                     }
                     self.buffer_pool.store_page_cold(
                         self.page_key(page_id),
-                        page.encode_into_owned(),
+                        page.encode_into_owned_for_page(0, &self.file_key.owner, page_id),
                         lsn,
                     )?;
                 }
@@ -5847,9 +5845,7 @@ impl HeapFile {
                 } else {
                     0
                 };
-                let mut image = page.encode_into_owned_with_flags(flags);
-                stamp_page_owner(&mut image, &self.file_key.owner, page_id);
-                refresh_page_checksum(&mut image);
+                let image = page.encode_into_owned_for_page(flags, &self.file_key.owner, page_id);
                 images.extend_from_slice(&image);
                 run_pages += 1;
                 if run_pages == DIRECT_RUN_PAGES {
@@ -5906,7 +5902,7 @@ impl HeapFile {
             };
             self.buffer_pool.store_page_cold(
                 self.page_key(page_id),
-                page.encode_into_owned_with_flags(flags),
+                page.encode_into_owned_for_page(flags, &self.file_key.owner, page_id),
                 page_lsn,
             )?;
         }
@@ -7445,12 +7441,25 @@ impl Page {
         self.encode_into_owned_with_flags(0)
     }
 
-    fn encode_into_owned_with_flags(mut self, flags: u16) -> Vec<u8> {
+    fn encode_into_owned_with_flags(self, flags: u16) -> Vec<u8> {
+        self.encode_into_owned_with_identity(flags, None)
+    }
+
+    /// Seal the target identity before computing the CRC, so neither the WAL
+    /// baseline nor buffer admission needs to checksum the same image twice.
+    fn encode_into_owned_for_page(self, flags: u16, owner: &[u8; 16], page_id: u64) -> Vec<u8> {
+        self.encode_into_owned_with_identity(flags, Some((owner, page_id)))
+    }
+
+    fn encode_into_owned_with_identity(mut self, flags: u16, identity: Option<(&[u8; 16], u64)>) -> Vec<u8> {
         let lsn = page_lsn(&self.data);
         let mut buf = std::mem::take(&mut self.data);
         debug_assert_eq!(buf.len(), PAGE_SIZE);
         self.write_header_into_with_lsn(&mut buf, lsn);
         write_u16(&mut buf, 6, flags);
+        if let Some((owner, page_id)) = identity {
+            stamp_page_owner(&mut buf, owner, page_id);
+        }
         let checksum = page_checksum(&buf, 16);
         write_u32(&mut buf, 16, checksum);
         buf

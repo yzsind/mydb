@@ -60,6 +60,22 @@ fn normalize_qualified_numeric_names(tokens: &mut [TokenWithSpan]) {
         if previous.is_some_and(|p: usize| tokens[p].token == Token::Period)
             && before_previous.is_some_and(|p: usize| matches!(tokens[p].token, Token::Word(_)))
         {
+            if matches!(tokens[index].token, Token::HexStringLiteral(_)) {
+                if let Some(span) = crate::parser::raw_source_byte_span(tokens[index].span) {
+                    if let Some(Some(name)) = crate::parser::with_parser_source(|source| {
+                        source
+                            .get(span.start..span.end)
+                            .filter(|text| {
+                                text.as_bytes()
+                                    .get(..2)
+                                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"0x"))
+                            })
+                            .map(str::to_owned)
+                    }) {
+                        tokens[index].token = Token::make_word(&name, None);
+                    }
+                }
+            }
             if let Token::Number(value, false) = &tokens[index].token {
                 if !value.is_empty()
                     && value

@@ -18,7 +18,7 @@ ST_LONGFROMGEOHASH(geohash)
 
 ## Return Value
 
-Returns the DOUBLE longitude of the geohash cell center, or SQL NULL for SQL NULL input. Invalid geohash text returns an error.
+Returns a DOUBLE longitude within the geohash cell, or SQL NULL for SQL NULL input. The cell center is rounded to the fewest decimal places that keep the result within the cell's longitude range; this is not the original point's exact longitude. Invalid geohash text returns an error.
 
 ## Examples
 
@@ -29,7 +29,7 @@ SELECT ST_LONGFROMGEOHASH('wx4fbxxf');
 Result:
 
 ```text
-116.39997482299805
+116.4
 ```
 
 ## Notes

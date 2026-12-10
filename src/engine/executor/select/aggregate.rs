@@ -395,10 +395,17 @@ impl AggregateSlot {
                     }
                 }
                 let separator = if upper == "GROUP_CONCAT" {
-                    slot_args.get(1).and_then(|expr| match expr {
-                        Expr::Literal(crate::parser::Literal::String(s)) => Some(s.clone()),
+                    match slot_args.get(1) {
+                        Some(Expr::Literal(crate::parser::Literal::String(s))) => Some(s.clone()),
+                        Some(Expr::Literal(crate::parser::Literal::HexBytes(bytes))) => Some(
+                            crate::charset::decode_bytes(
+                                crate::engine::expr::connection_charset(),
+                                bytes,
+                            )
+                            .ok()?,
+                        ),
                         _ => None,
-                    })
+                    }
                 } else {
                     None
                 };

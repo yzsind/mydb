@@ -1424,8 +1424,13 @@ fn nested_loop_lateral_join(
     // each left row. Compile it once instead of dispatching a query per row.
     let scalar_projection =
         compile_scalar_lateral_projection(db, table_ref, derived, &left_rows[0])?;
+    let lateral_plan = scalar_projection
+        .is_none()
+        .then(|| self::eval::compile_lateral_plan(db, derived, &left_rows[0]))
+        .flatten();
     let mut out = Vec::new();
     let mut right_columns: Option<Vec<Column>> = None;
+    let mut compiled_right_metas = None;
     for left in &left_rows {
         let right_source = if let Some((columns, program)) = &scalar_projection {
             let values = program.project_row_values(left)?;
@@ -1434,6 +1439,24 @@ fn nested_loop_lateral_join(
                 table_name: alias.clone(),
                 columns: columns.clone(),
                 rows: SourceRows::Owned(vec![values]),
+            }
+        } else if let Some(plan) = &lateral_plan {
+            let namespace = derived as *const SubQuery as usize;
+            let response = crate::engine::expr::with_rand_occurrence_namespace(namespace, || {
+                self::eval::execute_lateral_plan(db, txn, plan, left)
+            })?;
+            let QueryResponse::ResultSet(mut rs) = response else {
+                unreachable!("materialized lateral SELECT must return rows");
+            };
+            crate::planner::apply_derived_column_aliases(
+                table_ref,
+                rs.columns.iter_mut().map(|column| &mut column.name),
+            )?;
+            MaterializedSource {
+                alias: alias.clone(),
+                table_name: alias.clone(),
+                columns: rs.columns,
+                rows: SourceRows::Owned(rs.rows),
             }
         } else {
             materialize_lateral_join_source_for_row(db, txn, table_ref, derived, left, registry)?
@@ -1448,7 +1471,35 @@ fn nested_loop_lateral_join(
         } else {
             right_columns = Some(right_source.columns.clone());
         }
-        let right_rows = source_to_plan_rows(&right_source)?;
+        let right_rows = if lateral_plan.is_some() {
+            // A compiled body retains one declared output shape throughout
+            // this statement. Intern its field descriptors once and move the
+            // freshly produced Values into rows instead of cloning each cell.
+            let metas = compiled_right_metas.get_or_insert_with(|| {
+                let bare_table = right_source
+                    .table_name
+                    .rsplit_once('.')
+                    .map_or(right_source.table_name.as_str(), |(_, table)| table);
+                intern_source_metas(&right_source, bare_table)
+            });
+            let SourceRows::Owned(rows) = right_source.rows else {
+                unreachable!("compiled lateral results are owned");
+            };
+            rows.into_iter()
+                .map(|row| {
+                    PlanRow::from_fields(
+                        metas
+                            .iter()
+                            .cloned()
+                            .zip(row)
+                            .map(|(meta, value)| PlanField { meta, value })
+                            .collect(),
+                    )
+                })
+                .collect()
+        } else {
+            source_to_plan_rows(&right_source)?
+        };
         let mut left_matched = false;
         for right_row in &right_rows {
             let mut fields = left.fields.clone();
@@ -5263,7 +5314,7 @@ pub(super) fn describe_statement_columns<'q>(
         )?
         .columns()),
         crate::parser::QueryRef::Other(Statement::ReplicationAdmin { sql }) => {
-            Ok(crate::replication_sql::admin_result_columns(sql))
+            Ok(crate::replication::sql::admin_result_columns(sql))
         }
         crate::parser::QueryRef::Other(Statement::BinlogAdmin { sql }) => {
             crate::binlog::admin_result_columns(sql)

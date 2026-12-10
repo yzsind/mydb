@@ -18,7 +18,7 @@ ST_LATFROMGEOHASH(geohash)
 
 ## Return Value
 
-Returns the DOUBLE latitude of the geohash cell center, or SQL NULL for SQL NULL input. Invalid geohash text returns an error.
+Returns a DOUBLE latitude within the geohash cell, or SQL NULL for SQL NULL input. The cell center is rounded to the fewest decimal places that keep the result within the cell's latitude range; this is not the original point's exact latitude. Invalid geohash text returns an error.
 
 ## Examples
 
@@ -29,7 +29,7 @@ SELECT ST_LATFROMGEOHASH('wx4fbxxf');
 Result:
 
 ```text
-39.90002632141113
+39.9
 ```
 
 ## Notes

@@ -734,6 +734,39 @@ fn bulk_insert_parallel_matches_serial() {
 }
 
 #[test]
+fn bulk_decode_work_distinguishes_plain_copies_from_conversions() {
+    let repeat = |row: String, count| vec![row; count].join(",");
+    let plain = repeat(format!("('{}')", "中x".repeat(256)), 512);
+    let escaped = repeat(format!("('{}')", r"\n".repeat(512)), 512);
+    let hex = repeat(format!("(X'{}')", "01".repeat(512)), 512);
+    let base64 = repeat(format!("(FROM_BASE64('{}'))", "YWJj".repeat(256)), 512);
+    let vector = repeat(
+        format!("(STRING_TO_VECTOR('[{}]'))", vec!["1.25"; 512].join(",")),
+        128,
+    );
+    for mode in [0, crate::engine::api::SQL_MODE_NO_BACKSLASH_ESCAPES] {
+        let _mode = ParserSqlModeGuard::activate(mode);
+        for (values, expensive) in [
+            (&plain, false),
+            (&escaped, mode == 0),
+            (&hex, true),
+            (&base64, true),
+            (&vector, true),
+        ] {
+            assert!(values.len() > 256 * 1024);
+            let work = bulk_value_decode_work(values.as_bytes(), 0).unwrap();
+            assert_eq!(work >= 256 * 1024, expensive);
+            let spans = scan_bulk_value_spans(values.as_bytes(), 0).unwrap();
+            assert_eq!(
+                parse_bulk_value_tuples_with_degree(values.as_bytes(), &spans, 1),
+                parse_bulk_value_tuples_with_degree(values.as_bytes(), &spans, 3)
+            );
+            assert_fastpath_consistent(&format!("INSERT INTO t VALUES {values}"));
+        }
+    }
+}
+
+#[test]
 fn parses_fulltext_index_comment_regression() {
     let sql = "CREATE TABLE `mysql_struct_test2` (\
         `id` bigint unsigned NOT NULL AUTO_INCREMENT,\
@@ -1618,7 +1651,7 @@ fn parses_analyze_table_partition_compatibility_syntax() {
         stmt,
         Statement::AnalyzeTable {
             tables: vec!["t".to_string()],
-            partitions: Some(crate::parser_partition::PartitionTargets::Names(vec![
+            partitions: Some(crate::parser::partition::PartitionTargets::Names(vec![
                 "p0".into(),
                 "p1".into()
             ])),

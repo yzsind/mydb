@@ -27,10 +27,13 @@ SELECT PI();
 Result:
 
 ```text
-3.141592653589793
+3.141593
 ```
 
 ## Notes
+
+- A direct `SELECT PI()` uses six fractional digits in text-protocol output;
+  this display rounding does not reduce the DOUBLE used by SQL arithmetic.
 
 - See [numeric domains and diagnostics](README.md#domains-and-diagnostics) for conversion, domain, and overflow rules.
 

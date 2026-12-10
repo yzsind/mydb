@@ -385,6 +385,14 @@ pub(crate) fn fixed_string_result(max_octets: Option<u32>, nullable: bool) -> Ex
     result
 }
 
+fn json_unquote_result_type() -> ExprType {
+    let collation = crate::engine::expr::JSON_UNQUOTE_COLLATION;
+    let mut result = fixed_string_result(None, true);
+    result.collation_id = Some(collation.collation_id);
+    result.coercibility = collation.coercibility;
+    result
+}
+
 fn fixed_ascii_string_result(max_octets: Option<u32>, nullable: bool) -> ExprType {
     let mut result = fixed_string_result(max_octets, nullable);
     // ASCII numerical text has one byte per character. An explicit charset
@@ -1566,16 +1574,7 @@ fn binary_type(
             ),
         ),
         BinaryOp::Arrow => ExprType::new(Json, true),
-        BinaryOp::LongArrow => {
-            let mut result = ExprType::new(
-                String {
-                    kind: StringKind::Character,
-                },
-                true,
-            );
-            result.collation_id = Some(context.connection_collation_id);
-            result
-        }
+        BinaryOp::LongArrow => json_unquote_result_type(),
         BinaryOp::Concat => {
             let mut result = ExprType::new(
                 String {
@@ -2165,6 +2164,16 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
             let input = infer_expr_type(expr, context);
             match op {
                 UnaryOp::Not => boolean_result(input.nullable),
+                UnaryOp::BitNot
+                    if matches!(
+                        input.kind,
+                        String {
+                            kind: StringKind::Binary | StringKind::Blob
+                        }
+                    ) && !crate::engine::expr::expr_is_numeric_hexbit_literal(expr) =>
+                {
+                    input
+                }
                 UnaryOp::BitNot => ExprType::new(
                     Integer {
                         width: IntegerWidth::Big,
@@ -2173,6 +2182,19 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                     input.nullable,
                 ),
                 UnaryOp::Neg => {
+                    if matches!(expr.as_ref(), Expr::Literal(Literal::Int(i64::MIN)))
+                        || matches!(expr.as_ref(), Expr::Unary {op: UnaryOp::Neg,expr}
+                            if matches!(expr.as_ref(),Expr::Literal(Literal::UInt(v)) if *v==(i64::MAX as u64)+1))
+                    {
+                        return ExprType::new(
+                            Decimal {
+                                precision: 20,
+                                scale: 0,
+                                unsigned: false,
+                            },
+                            input.nullable,
+                        );
+                    }
                     let mut result = input;
                     match &mut result.kind {
                         Integer { width, unsigned } => {
@@ -2307,6 +2329,12 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                 return descriptor;
             }
             let normalized = crate::engine::sys_schema::NormalizedFuncName::new(name);
+            if normalized.as_str() == "FROM_UNIXTIME" && args.len() == 2 {
+                return fixed_string_result(None, true);
+            }
+            if normalized.as_str() == "__LIKE_DYNAMIC_ESCAPE" {
+                return boolean_result(true);
+            }
             if crate::engine::vector::sql::returns_vector(normalized.as_str()) {
                 let string = |expr: &Expr| -> Option<std::string::String> {
                     match expr {
@@ -2384,6 +2412,7 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                 );
             }
             match normalized.as_str() {
+                "JSON_UNQUOTE" if args.len() == 1 => json_unquote_result_type(),
                 "__JSON_AGG_VALUE" if args.len() == 1 => {
                     let input = infer_expr_type(&args[0], context);
                     if crate::engine::json::SqlScalarSource::for_type(&input).is_some() {

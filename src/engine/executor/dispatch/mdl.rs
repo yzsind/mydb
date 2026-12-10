@@ -883,7 +883,7 @@ fn add_ddl_table_mdl_targets(
                 alter_table_statement_mdl(db, session, stmt).unwrap_or(MdlLockType::Exclusive);
             add(&stmt.table, lock_type);
             for action in &stmt.partition_actions {
-                if let crate::parser_partition::PartitionAction::ExchangePartition {
+                if let crate::parser::partition::PartitionAction::ExchangePartition {
                     table, ..
                 } = action
                 {
@@ -1794,7 +1794,7 @@ pub(super) fn collect_statement_table_uses_scoped<'q>(
                 write: true,
             });
             for action in &stmt.partition_actions {
-                if let crate::parser_partition::PartitionAction::ExchangePartition {
+                if let crate::parser::partition::PartitionAction::ExchangePartition {
                     table, ..
                 } = action
                 {

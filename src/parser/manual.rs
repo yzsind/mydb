@@ -735,13 +735,11 @@ impl<'a> InsertCursor<'a> {
     }
 }
 
-/// Minimum total span byte length before the bulk-INSERT fast path fans the
-/// per-tuple parse out across cores. Below this the worker-spawn overhead would
-/// dominate, so the scan stays serial. A 256 KiB+ `VALUES` list is unambiguously
-/// a bulk load (the float-heavy VECTOR ingest case), not an OLTP single-row
-/// insert — keeping the threshold high means ordinary transactional INSERTs never
-/// pay the parallelism overhead or risk oversubscribing under concurrency.
-const BULK_PARSE_PARALLEL_MIN_BYTES: usize = 256 * 1024;
+/// Estimated decoding work per scoped parser worker.
+/// Plain string copies weigh less than scalar conversion, escaped strings and
+/// binary/vector decoders. Wire size alone made cheap literal batches create
+/// thousands of short-lived threads while the actual decoding stayed tiny.
+const BULK_PARSE_WORK_PER_WORKER: usize = 64 * 1024;
 
 /// Host logical-core count, cached. Upper bound on any single bulk parse's
 /// worker count and the denominator for fair sharing across concurrent parses.
@@ -848,12 +846,19 @@ fn bulk_insert_parse_degree(active: usize) -> usize {
 /// `parse_value_tuple`, which validates each span), and it mirrors the serial
 /// loop's accept/bail decisions exactly, so the parallel and serial paths emit
 /// identical statements.
-fn scan_bulk_value_spans_prefix(b: &[u8], mut i: usize) -> Option<(Vec<(usize, usize)>, usize)> {
+struct BulkValueSpans {
+    spans: Vec<(usize, usize)>,
+    tail: usize,
+    decode_work: usize,
+}
+
+fn scan_bulk_value_spans_prefix(b: &[u8], mut i: usize) -> Option<BulkValueSpans> {
     let n = b.len();
     let backslash_escapes =
         current_parser_sql_mode_bits() & crate::engine::api::SQL_MODE_NO_BACKSLASH_ESCAPES == 0;
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut first_width = None;
+    let mut decode_work = 0usize;
     loop {
         while i < n && b[i].is_ascii_whitespace() {
             i += 1;
@@ -866,11 +871,28 @@ fn scan_bulk_value_spans_prefix(b: &[u8], mut i: usize) -> Option<(Vec<(usize, u
         let mut depth = 1u32;
         let mut width = 1usize;
         while i < n {
+            decode_work = decode_work.saturating_add(1);
             match b[i] {
                 b'\'' => {
                     // Skip the same conservative literal subset as the decoder.
-                    i += 1;
-                    i = bulk_string::end(b, i, backslash_escapes)?.saturating_add(1);
+                    let start = i;
+                    let (end, escaped) =
+                        bulk_string::end_with_escape_info(b, i + 1, backslash_escapes)?;
+                    i = end.saturating_add(1);
+                    let bytes = i - start;
+                    // Plain literals use vectorized delimiter scans and a copy.
+                    // Charge allocation plus copy bandwidth, rather than one
+                    // scalar conversion per payload byte. Escapes, hex and
+                    // function arguments retain their full decoding weight.
+                    let conversion = depth > 1
+                        || start
+                            .checked_sub(1)
+                            .is_some_and(|prev| matches!(b[prev], b'x' | b'X'));
+                    decode_work = decode_work.saturating_add(if escaped || conversion {
+                        bytes
+                    } else {
+                        16 + bytes / 16
+                    });
                 }
                 b',' if depth == 1 => {
                     width += 1;
@@ -913,18 +935,27 @@ fn scan_bulk_value_spans_prefix(b: &[u8], mut i: usize) -> Option<(Vec<(usize, u
     if spans.is_empty() {
         None
     } else {
-        Some((spans, i))
+        Some(BulkValueSpans {
+            spans,
+            tail: i,
+            decode_work,
+        })
     }
 }
 
 #[cfg(test)]
 pub(super) fn scan_bulk_value_spans(b: &[u8], i: usize) -> Option<Vec<(usize, usize)>> {
-    let (spans, tail) = scan_bulk_value_spans_prefix(b, i)?;
-    if tail == b.len() {
-        Some(spans)
+    let scan = scan_bulk_value_spans_prefix(b, i)?;
+    if scan.tail == b.len() {
+        Some(scan.spans)
     } else {
         None
     }
+}
+
+#[cfg(test)]
+pub(super) fn bulk_value_decode_work(b: &[u8], i: usize) -> Option<usize> {
+    Some(scan_bulk_value_spans_prefix(b, i)?.decode_work)
 }
 
 /// Parse the value tuples located by [`scan_bulk_value_spans`]. A large batch
@@ -933,17 +964,22 @@ pub(super) fn scan_bulk_value_spans(b: &[u8], i: usize) -> Option<Vec<(usize, us
 /// Returns `None` (bail the whole statement) if any tuple is not a literal tuple
 /// the fast path owns. Every tuple is parsed by the same [`InsertCursor::
 /// parse_value_tuple`], so the result is byte-identical regardless of degree.
-fn parse_bulk_value_tuples(source: &str, spans: &[(usize, usize)]) -> Option<Vec<Vec<Expr>>> {
-    let total_bytes = spans.last()?.1 - spans.first()?.0;
+fn parse_bulk_value_tuples(
+    source: &str,
+    spans: &[(usize, usize)],
+    decode_work: usize,
+) -> Option<Vec<Vec<Expr>>> {
     // Admission: count this parse as active so the degree reflects current
     // concurrency. Held until the function returns (the worker join happens
     // before that), so the active count covers the whole parallel section.
     let (_admit, active) = BulkParseAdmission::enter();
-    let requested = if total_bytes < BULK_PARSE_PARALLEL_MIN_BYTES {
-        1
-    } else {
-        bulk_insert_parse_degree(active).min(spans.len())
-    };
+    // Use enough work per additional worker to amortize thread creation.
+    // The configured degree and shared permits remain upper bounds.
+    let requested = decode_work
+        .div_ceil(BULK_PARSE_WORK_PER_WORKER)
+        .max(1)
+        .min(bulk_insert_parse_degree(active))
+        .min(spans.len());
     let permits = BulkParseWorkerPermits::acquire(if requested > 1 { requested } else { 0 });
     let degree = if requested <= 1 || permits.count == 0 {
         1
@@ -1235,8 +1271,8 @@ pub(super) fn try_parse_bulk_insert(sql: &str) -> Option<Statement> {
     // ≈72% of VECTOR ingest at dim=768 and is embarrassingly parallel by row).
     // Any structural anomaly bails the whole statement to sqlparser, identically
     // to the serial path.
-    let (spans, tail) = scan_bulk_value_spans_prefix(c.source.as_bytes(), c.i)?;
-    c.i = tail;
+    let scan = scan_bulk_value_spans_prefix(c.source.as_bytes(), c.i)?;
+    c.i = scan.tail;
     let on_duplicate_key_update = if c.i == c.source.as_bytes().len() {
         None
     } else if replace || ignore {
@@ -1244,7 +1280,7 @@ pub(super) fn try_parse_bulk_insert(sql: &str) -> Option<Statement> {
     } else {
         Some(c.parse_values_odku_assignments()?)
     };
-    let rows: Vec<Vec<Expr>> = parse_bulk_value_tuples(sql, &spans)?;
+    let rows: Vec<Vec<Expr>> = parse_bulk_value_tuples(sql, &scan.spans, scan.decode_work)?;
     Some(Statement::Insert(Insert {
         table,
         target_alias: None,
@@ -2154,7 +2190,7 @@ pub(super) fn parse_manual_mysql_admin_statement(sql: &str) -> Option<Statement>
                 let alter = format!("ALTER TABLE {target} ANALYZE PARTITION {names}");
                 if let Ok(Statement::AlterTable(mut stmt)) = parse_statement(&alter) {
                     if stmt.actions.is_empty() && stmt.partition_actions.len() == 1 {
-                        if let crate::parser_partition::PartitionAction::AnalyzePartitions(
+                        if let crate::parser::partition::PartitionAction::AnalyzePartitions(
                             targets,
                         ) = stmt.partition_actions.remove(0)
                         {

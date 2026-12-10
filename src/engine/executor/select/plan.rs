@@ -1103,6 +1103,13 @@ pub(crate) fn execute_compiled_select(
             .flatten(),
     );
 
+    // Compiled batch kernels can return a worker-backed cursor before the
+    // physical executor's eager-response guard. Borrowed connection contexts
+    // (LOAD_FILE, sequences and session assignments) must reach that guard.
+    if crate::planner::connection_thread_execution_required() {
+        return execute_physical_select(db, txn, stmt, &compiled.physical);
+    }
+
     if !force_batch && matches!(operator, CompiledOperator::StreamingIndexPrefixSum) {
         if let Some(result) = run_compiled_select_kernel(db, txn, stmt, &compiled.physical, || {
             super::simple::execute_streaming_prefix_sum(db, txn, stmt, &compiled.physical)

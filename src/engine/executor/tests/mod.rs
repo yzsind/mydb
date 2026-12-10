@@ -1,6 +1,7 @@
 mod ai;
 mod audit_five_resolution;
 mod audit_fixes_1127;
+mod audit_repair_20261209;
 mod audit_reports_20261207;
 mod availability;
 mod bug_hunt_20261209;
@@ -22,6 +23,7 @@ mod http;
 mod identifier_boundaries;
 mod lateral_explain;
 mod lateral_index_bounds;
+mod mainstream_charsets;
 mod metadata_naming;
 mod p1_issues_20261203;
 mod pagination;

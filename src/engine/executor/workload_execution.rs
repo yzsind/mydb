@@ -13,6 +13,7 @@ pub struct PreparedExecution {
     pub(crate) sql: String,
     pub(crate) original_source: parking_lot::Mutex<Option<Arc<Statement>>>,
     pub(crate) select: Option<Arc<crate::engine::api::PreparedSelectMemo>>,
+    select_bindings: Option<SelectAdmissionBindings>,
     pub(crate) uncached: Option<(
         Arc<crate::engine::api::PreparedSelectTemplate>,
         Arc<crate::engine::cache::CompiledSelectPlan>,
@@ -27,6 +28,47 @@ pub struct PreparedExecution {
 }
 
 #[derive(Debug)]
+struct SelectAdmissionBindings {
+    catalog_epoch: u64,
+    // Encodes both the value and its signed/unsigned SQL domain.
+    integers: smallvec::SmallVec<[i128; 4]>,
+}
+
+impl SelectAdmissionBindings {
+    fn integer(value: &Value) -> Option<i128> {
+        match value {
+            Value::Int(value) => Some(i128::from(*value)),
+            Value::UInt(value) => Some((1_i128 << 64) + i128::from(*value)),
+            _ => None,
+        }
+    }
+
+    fn capture(catalog_epoch: u64, params: &[Value]) -> Option<Self> {
+        let mut integers = smallvec::SmallVec::new();
+        if params.len() > integers.inline_size() {
+            return None;
+        }
+        for value in params {
+            integers.push(Self::integer(value)?);
+        }
+        Some(Self {
+            catalog_epoch,
+            integers,
+        })
+    }
+
+    fn matches(&self, db: &Database, params: &[Value]) -> bool {
+        self.catalog_epoch == db.catalog_publication_epoch()
+            && self.integers.len() == params.len()
+            && self
+                .integers
+                .iter()
+                .zip(params)
+                .all(|(&retained, value)| Self::integer(value) == Some(retained))
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct PrepareMemo {
     source: Arc<Statement>,
     select: Arc<crate::engine::api::PreparedSelectMemo>,
@@ -37,6 +79,22 @@ pub(crate) struct PrepareMemo {
 }
 
 impl PreparedExecution {
+    pub(super) fn matches_select_bindings(
+        &self,
+        db: &Database,
+        sql: &str,
+        memo: &Arc<crate::engine::api::PreparedSelectMemo>,
+        params: &[Value],
+    ) -> bool {
+        self.select_bindings.as_ref().is_some_and(|bindings| {
+            self.select
+                .as_ref()
+                .is_some_and(|select| Arc::ptr_eq(select, memo))
+                && self.sql == sql
+                && bindings.matches(db, params)
+        })
+    }
+
     pub fn is_current(&self, engine: &StorageQueryEngine) -> bool {
         // Fallbacks retain no executable access path. The ordinary dispatcher
         // binds them after admission; their own DDL cache invalidation must
@@ -70,7 +128,7 @@ impl PreparedExecution {
     }
 }
 
-fn transaction_progress(session: &SessionContext) -> bool {
+pub(super) fn transaction_progress(session: &SessionContext) -> bool {
     (session.current_txn.is_some() && !session.read_only_txn)
         || session.xa_branch.is_some()
         || session.has_explicit_table_locks()
@@ -128,6 +186,9 @@ impl StorageQueryEngine {
         let Some(cost) = memo.workload_cost else {
             return Ok(None);
         };
+        // Stamp before validation. A catalog publication between admission
+        // and execution must force a fresh parameter selectivity check.
+        let catalog_epoch = self.db.catalog_publication_epoch();
         if !workload::config().enabled
             || transaction_progress(session)
             || !self.plan_cache_enabled
@@ -149,8 +210,13 @@ impl StorageQueryEngine {
         }
         // Retain the handle's validated plan and dependencies through admission.
         // Execution still validates the plan and acquires its metadata locks.
-        self.workload_envelope(session, sql, Some(cost), None, Some(Arc::clone(memo)))
-            .map(Some)
+        let mut prepared =
+            self.workload_envelope(session, sql, Some(cost), None, Some(Arc::clone(memo)))?;
+        if memo.selectivity_vector_dependency.get() == Some(&false) {
+            Arc::get_mut(&mut prepared).unwrap().select_bindings =
+                SelectAdmissionBindings::capture(catalog_epoch, params);
+        }
+        Ok(Some(prepared))
     }
 
     pub(super) fn try_prepare_workload_from_locking_memo(
@@ -447,6 +513,7 @@ impl StorageQueryEngine {
                         value.sql.reserve_exact(sql.len());
                         value.sql.push_str(sql);
                         value.select = select;
+                        value.select_bindings = None;
                         value.uncached = None;
                         value.deps = Vec::new();
                         value._deps_charge = None;
@@ -478,6 +545,7 @@ impl StorageQueryEngine {
             sql: sql.to_owned(),
             original_source: parking_lot::Mutex::new(None),
             select,
+            select_bindings: None,
             uncached: None,
             epoch,
             cbo_epoch,
@@ -512,7 +580,9 @@ impl StorageQueryEngine {
                 None,
             )?));
         }
-        if sql.len() <= 256 && crate::mysql::session::is_simple_session_set_sql(sql) {
+        if classify_simple_txn_control(sql).is_some()
+            || (sql.len() <= 256 && crate::mysql::session::is_simple_session_set_sql(sql))
+        {
             return self
                 .workload_envelope(session, sql, Some(0.0), None, None)
                 .map(Some);
@@ -534,7 +604,20 @@ impl StorageQueryEngine {
                     owned_params = Some(params);
                     source
                 } else {
-                    match self.parse_cached_statement(session, sql) {
+                    // The text-DML executor consumes large literal payloads.
+                    // Caching admission's copy keeps another Arc alive, forcing
+                    // execution to clone every row/string instead of moving it.
+                    // Keep the same envelope as the reusable DML shape path;
+                    // small texts and prepared inputs retain their cache route.
+                    let parsed =
+                        if sql.len() > TEXT_DML_SHAPE_MAX_BYTES && bulk_dml_keyword_prefix(sql) {
+                            parse_statement(sql)
+                                .map(Arc::new)
+                                .map_err(parse_error_to_query_error)
+                        } else {
+                            self.parse_cached_statement(session, sql)
+                        };
+                    match parsed {
                         Ok(statement) => statement,
                         Err(_) => {
                             return Ok(Some(self.workload_envelope(
@@ -565,9 +648,16 @@ impl StorageQueryEngine {
         let mut memo = None;
         let mut memo_source = Arc::clone(&source);
         let mut uncached = None;
+        let mut literal_values = false;
         let mut memo_params = retained_bindings(bound);
         if is_progress_statement(&source) {
             cost = Some(0.0);
+        } else if let Some((insert_cost, insert_deps)) =
+            literal_insert_cost(&self.db, session, &source)
+        {
+            cost = Some(insert_cost);
+            deps = insert_deps;
+            literal_values = true;
         } else {
             let cached = session.workload_memo.as_ref().filter(|memo| {
                 matches!(source.as_ref(), Statement::Select(_))
@@ -787,6 +877,7 @@ impl StorageQueryEngine {
                     .then(|| Arc::clone(&source)),
             ),
             select: memo,
+            select_bindings: None,
             uncached,
             epoch: self.plan_cache.current_epoch(),
             cbo_epoch: crate::engine::cbo::cbo_epoch(),
@@ -796,8 +887,11 @@ impl StorageQueryEngine {
             _deps_charge: None,
             deps,
         });
-        if crate::engine::ai::sql::statement_has_ai(&source)
-            || crate::engine::http::statement_has_http(&source)
+        // The borrowed costing proof also excludes all executable expression
+        // nodes. Keep catalog-aware hidden dependencies on the ordinary route.
+        if (!literal_values
+            && (crate::engine::ai::sql::statement_has_ai(&source)
+                || crate::engine::http::statement_has_http(&source)))
             || self.sql_may_call_http(sql)
         {
             // Network/provider concurrency is governed by its independent
@@ -881,6 +975,56 @@ fn statement_deps(db: &Arc<Database>, statement: &Statement) -> Vec<crate::engin
         .collect()
 }
 
+/// Literal VALUES have no expression dependencies or hidden producers. Cost
+/// them from their borrowed row count and qualified target, without cloning
+/// the payload just to qualify names and discover that every value is scalar.
+/// Execution still binds the original source and performs all ordinary checks.
+pub(super) fn literal_insert_cost(
+    db: &Arc<Database>,
+    session: &SessionContext,
+    source: &Statement,
+) -> Option<(f64, Vec<crate::engine::cache::PlanDep>)> {
+    let Statement::Insert(insert) = source else {
+        return None;
+    };
+    if insert.on_duplicate_key_update.is_some()
+        || insert.returning.is_some()
+        || insert.view_check_predicate.is_some()
+        || insert.view_replace_predicate.is_some()
+        || !insert.query_hints.is_empty()
+    {
+        return None;
+    }
+    let InsertSource::Values(rows) = &insert.source else {
+        return None;
+    };
+    if !rows.iter().flatten().all(|value| match value {
+        Expr::Literal(_) | Expr::BoundValue(_) => true,
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => matches!(expr.as_ref(), Expr::Literal(_)),
+        _ => false,
+    }) {
+        return None;
+    }
+    let target = qualify_table_name(session, &insert.table);
+    if triggers::table_has_insert_triggers(db, &target) {
+        return None;
+    }
+    let table = db.table(&target).ok()?;
+    let cost = write_cost(&table, rows.len() as f64);
+    if !cost.is_finite() || cost < 0.0 {
+        return None;
+    }
+    let deps = if crate::storage::is_temp_table_id(table.id) {
+        Vec::new()
+    } else {
+        vec![table_plan_dep(&table)]
+    };
+    Some((cost, deps))
+}
+
 fn table_plan_dep(table: &TableSchema) -> crate::engine::cache::PlanDep {
     (
         Arc::from(crate::storage::naming::table_key(&table.database, &table.name).as_str()),
@@ -948,18 +1092,7 @@ pub(super) fn try_begin_point_update_batch(
     } else {
         workload::config().classify(cost())
     };
-    let (ticket, permit) =
-        Ticket::try_admit(priority, bypass, session.current_cancel_token().cloned())?;
-    if let Some(handle) = &session.cancel_handle {
-        handle.session_handle_ref().set_workload_priority(priority);
-    }
-    Some(ExecutionGuard {
-        _scope: Some(workload::enter(Some(Arc::clone(&ticket)))),
-        ticket: Some(ticket),
-        _permit: permit,
-        _prepared: None,
-        _deadline: None,
-    })
+    ExecutionGuard::try_begin(session, priority, bypass)
 }
 
 pub(super) fn begin_known(
@@ -1107,6 +1240,61 @@ impl ExecutionGuard {
                 Err(error) => ticket.finish(matches!(error.code(), 1317 | 3024)),
             }
         }
+    }
+
+    pub(super) fn try_begin(
+        session: &SessionContext,
+        priority: Priority,
+        bypass: bool,
+    ) -> Option<Self> {
+        let (ticket, permit) =
+            Ticket::try_admit(priority, bypass, session.current_cancel_token().cloned())?;
+        if let Some(handle) = &session.cancel_handle {
+            handle.session_handle_ref().set_workload_priority(priority);
+        }
+        let scope = workload::enter(Some(Arc::clone(&ticket)));
+        Some(Self {
+            ticket: Some(ticket),
+            _permit: permit,
+            _scope: Some(scope),
+            _prepared: None,
+            _deadline: None,
+        })
+    }
+
+    /// A pre-execution MDL/reprepare retry continues under the same lease.
+    /// There is no selected plan to carry into the general dispatcher.
+    pub(super) fn carry_inline_read_retry(
+        &mut self,
+        session: &mut SessionContext,
+        sql: &str,
+    ) -> Result<(), QueryError> {
+        let charge = execution_charge(sql, &[], false)?;
+        session.workload = Some(Arc::new(PreparedExecution {
+            cost: None,
+            fallback: None,
+            ticket: self.ticket.take().expect("inline read ticket"),
+            timeout_ms: None,
+            admission_started: Instant::now(),
+            sql: sql.to_owned(),
+            original_source: parking_lot::Mutex::new(None),
+            select: None,
+            select_bindings: None,
+            uncached: None,
+            epoch: 0,
+            cbo_epoch: 0,
+            authorization_generation: 0,
+            security_epoch: 0,
+            deps: Vec::new(),
+            _charge: charge,
+            _deps_charge: None,
+        }));
+        session.workload_external = true;
+        Ok(())
+    }
+
+    pub(super) fn take_inline_permit(&mut self) -> Option<workload::Permit> {
+        self._permit.take()
     }
 }
 

@@ -155,6 +155,15 @@ fn resolve_index_bound(
                 let pos = prior.0.len();
                 let concrete = KeyPart::for_target(raw_value, base_target)?;
                 let low_part = index.apply_prefix_to_key_part(pos, concrete);
+                if is_prefix {
+                    if let Some((low,high))=low_part.like_order_bounds() {
+                        let part=if upper {high} else {Some(low)};
+                        return Ok((part.map(|part| {
+                            let mut parts=prior.0.to_vec();parts.push(part);
+                            IndexBound {key:IndexKey::from(parts),inclusive:!upper}
+                        }).or_else(|| (!prior.0.is_empty()).then_some(IndexBound {key:prior,inclusive:true})),false));
+                    }
+                }
                 if !upper {
                     let mut parts = prior.0.to_vec();
                     parts.push(low_part);
@@ -1522,6 +1531,16 @@ impl Database {
         if low_unsat || high_unsat {
             return Ok(Vec::new());
         }
+        self.range_index_resolved_bounds(table, index, low.as_ref(), high.as_ref())
+    }
+
+    fn range_index_resolved_bounds(
+        &self,
+        table: &TableSchema,
+        index: &IndexSchema,
+        low: Option<&IndexBound>,
+        high: Option<&IndexBound>,
+    ) -> Result<Vec<RowId>, QueryError> {
         if table.is_partitioned() {
             // Honour the active prune context: a RowId is only unique
             // within one partition, so a caller that fans out per
@@ -1533,14 +1552,14 @@ impl Database {
             let mut out: Vec<RowId> = Vec::new();
             for sid in crate::engine::executor::partition_router::in_scope_storage_ids(table) {
                 let ids = self.with_index_read(sid, &index.name, |index_file| {
-                    index_file.range(low.as_ref(), high.as_ref(), !index.unique)
+                    index_file.range(low, high, !index.unique)
                 })?;
                 out.extend(ids);
             }
             return Ok(out);
         }
         self.with_index_read(table.id, &index.name, |index_file| {
-            index_file.range(low.as_ref(), high.as_ref(), !index.unique)
+            index_file.range(low, high, !index.unique)
         })
     }
 
@@ -1597,7 +1616,8 @@ impl Database {
         if low_unsat || high_unsat {
             return Ok(Vec::new());
         }
-        let mut ids = self.range_index_bounds(table, index, low.clone(), high.clone())?;
+        let mut ids =
+            self.range_index_resolved_bounds(table, index, low.as_ref(), high.as_ref())?;
         let before = ids.len();
         self.add_bounded_index_visibility_repair_ids(
             table,

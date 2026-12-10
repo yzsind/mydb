@@ -40,6 +40,7 @@ fn duplicate_entry_error_for_index(index_name: &str, key: &IndexKey) -> QueryErr
             KeyPart::Year(value) => value.to_string(),
             KeyPart::Float32(value) => crate::storage::core::f32_from_order_u32(*value).to_string(),
             KeyPart::Float64(value) => crate::storage::core::f64_from_order_u64(*value).to_string(),
+            KeyPart::CollationBound {..} => "<search bound>".into(),
             KeyPart::Param { idx, .. } => format!("?{idx}"),
             KeyPart::Statement { value, .. } => crate::parser::expr_to_sql(value.expression()),
         })

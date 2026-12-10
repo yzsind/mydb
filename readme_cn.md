@@ -201,7 +201,9 @@ cargo build --release --locked --manifest-path clients/wodenbase-cli/Cargo.toml
 
 ### 从源码构建并连接
 
-安装 Rust 1.95 或更新版本、原生 C 工具链、Perl 和 MySQL 8.0 客户端；以下 shell 命令适用于 macOS 和 Linux。
+通过 rustup 安装 Rust，并准备原生 C/C++ 工具链、Perl 和 MySQL 8.0 客户端。
+Cargo 使用仓库 `rust-toolchain.toml` 固定的 Rust 1.95.0；以下 shell 命令适用于 macOS 和 Linux。
+各平台要求见[源码构建环境](docs/hardware-and-os-requirements.md#build-toolchain-building-from-source)。
 
 ```bash
 git clone https://github.com/yzsind/wodenbase.git wodenbase

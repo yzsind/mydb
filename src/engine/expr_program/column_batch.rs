@@ -1628,6 +1628,12 @@ fn evaluate(node: &ExprNode, batch: &Batch) -> Option<ColumnVector> {
             Some(ColumnVector::I64 { data, nulls })
         }
         ExprNode::Function { kernel, args, .. } => {
+            if matches!(kernel, FunctionKernel::Lower | FunctionKernel::Upper)
+                && args.first().is_some_and(case_byte_parameter_source)
+            {
+                return None;
+            }
+
             if matches!(kernel, FunctionKernel::DateAdd | FunctionKernel::DateSub) {
                 return TemporalShift::bind(node, batch.schema())?.evaluate(batch);
             }
@@ -1638,6 +1644,11 @@ fn evaluate(node: &ExprNode, batch: &Batch) -> Option<ColumnVector> {
                 return try_temporal_extract_column(kind, batch, index);
             }
             if let Some(kind) = transform(*kernel) {
+                let collation_id = match node {
+                    ExprNode::Function { collation_id, .. } => *collation_id,
+                    _ => None,
+                };
+                let kind = kind.with_collation(collation_id);
                 let column = operand(&args[0], batch)?;
                 return match column.as_ref() {
                     ColumnVector::Utf8 {

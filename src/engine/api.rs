@@ -2253,6 +2253,22 @@ pub trait QueryEngine: Send + Sync + 'static {
         None
     }
 
+    /// Try a ready SELECT on the caller's thread with an immediate CPU grant.
+    /// A miss leaves admission to the ordinary protocol path. A handled
+    /// attempt returns its permit for response handling or a pre-execution
+    /// retry under the same admission.
+    fn try_execute_prepared_select_inline(
+        &self,
+        _session: &mut SessionContext,
+        _memo: &mut Arc<PreparedSelectMemo>,
+        _parsed: &Arc<Statement>,
+        _sql: &str,
+        _params: &[Value],
+        _permit: &mut Option<crate::util::workload::Permit>,
+    ) -> Option<Result<QueryResponse, QueryError>> {
+        None
+    }
+
     /// Compile-once / late-bind fast path for prepared INSERT / UPDATE /
     /// DELETE. Same shape as [`Self::execute_prepared_select`]: the first
     /// eligible execute compiles a reusable `PreparedDmlPlan` and stores
@@ -2656,6 +2672,9 @@ pub struct SessionContext {
     pub(crate) prepared_numeric_parameter_types: Option<Arc<PreparedNumericParameters>>,
     pub(crate) xml_parameter_binding: usize,
     pub(crate) xml_parameter_types: Option<Arc<Vec<crate::engine::expr::xml::ParameterType>>>,
+    /// Governed identity for the current large text command across workers.
+    pub(crate) statement_text_identity:
+        std::cell::RefCell<Option<Arc<super::perf_events::SessionTextIdentity>>>,
     /// Cached performance_schema variable rows only need rebuilding after a
     /// session-visible mutation (or a process-wide GLOBAL sysvar write).
     /// Keeping this local avoids a full sysvar-registry snapshot after every
@@ -3684,6 +3703,7 @@ impl SessionContext {
             prepared_numeric_parameter_types: None,
             xml_parameter_binding: 0,
             xml_parameter_types: None,
+            statement_text_identity: Default::default(),
             pfs_variables_dirty: true,
             pfs_variable_dirty_name: None,
             pfs_global_variable_epoch: 0,

@@ -20,6 +20,12 @@ hash order belong in these fixtures. Pages retain the standard 16 KiB size and
 IEEE CRC32. Scalars use little-endian encoding; byte order and codec IDs are
 part of the contract. `SHA256SUMS` records the fixture checksums.
 
+`collation-v4-control.bin`, `collation-v5-control.bin` and
+`collation-v6-control.bin` preserve earlier development fingerprints. They must
+be rejected before recovery. Current version 7 combines JSON_UNQUOTE/`->>`
+result derivation with exact mainstream native/ASCII weights and virtual
+PAD SPACE ordering, including functional keys and partial-index membership.
+
 Run the following on each supported architecture to check the frozen bytes
 and verify architecture-independent encoding:
 

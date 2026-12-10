@@ -75,6 +75,7 @@ pub(crate) struct SqlSegments<'a> {
     pos: usize,
     mode: SqlLexMode,
     server_version: u32,
+    client_charset: Option<&'a str>,
 }
 
 pub(crate) fn segments(sql: &str, mode: SqlLexMode, server_version: u32) -> SqlSegments<'_> {
@@ -91,6 +92,58 @@ pub(crate) fn segments_bytes(
         pos: 0,
         mode,
         server_version,
+        client_charset: None,
+    }
+}
+
+/// Protocol SQL must establish quote boundaries before transcoding. In
+/// legacy multibyte charsets a trail byte can look like a backslash.
+pub(crate) fn segments_client_bytes<'a>(
+    bytes: &'a [u8],
+    mode: SqlLexMode,
+    server_version: u32,
+    charset: &'a str,
+) -> SqlSegments<'a> {
+    let mut segments = segments_bytes(bytes, mode, server_version);
+    segments.client_charset = Some(charset);
+    segments
+}
+
+pub(crate) fn sql_multibyte_len(charset: &str, bytes: &[u8]) -> usize {
+    let Some((&lead, tail)) = bytes.split_first() else {
+        return 0;
+    };
+    let Some(&second) = tail.first() else {
+        return 0;
+    };
+    let valid = match charset {
+        "gb18030" if (0x81..=0xfe).contains(&lead) && second.is_ascii_digit() => {
+            return if bytes.get(2).is_some_and(|b| (0x81..=0xfe).contains(b))
+                && bytes.get(3).is_some_and(u8::is_ascii_digit)
+            {
+                4
+            } else {
+                0
+            };
+        }
+        "gbk" | "gb18030" => {
+            (0x81..=0xfe).contains(&lead) && (0x40..=0xfe).contains(&second) && second != 0x7f
+        }
+        "big5" => {
+            (0x81..=0xfe).contains(&lead)
+                && ((0x40..=0x7e).contains(&second) || (0xa1..=0xfe).contains(&second))
+        }
+        "sjis" | "cp932" => {
+            ((0x81..=0x9f).contains(&lead) || (0xe0..=0xfc).contains(&lead))
+                && (0x40..=0xfc).contains(&second)
+                && second != 0x7f
+        }
+        _ => false,
+    };
+    if valid {
+        2
+    } else {
+        0
     }
 }
 
@@ -327,8 +380,25 @@ impl Iterator for SqlSegments<'_> {
                 b'`' => false,
                 _ => false,
             };
+            let charset = self.client_charset;
             self.pos += 1;
             while self.pos < self.bytes.len() {
+                if let Some(charset) = charset {
+                    let byte = self.bytes[self.pos];
+                    if backslash_escapes && byte == b'\\' {
+                        self.pos = (self.pos + 2).min(self.bytes.len());
+                        continue;
+                    }
+                    let width = sql_multibyte_len(charset, &self.bytes[self.pos..]);
+                    if width > 0 {
+                        self.pos += width;
+                        continue;
+                    }
+                    if byte != quote {
+                        self.pos += 1;
+                        continue;
+                    }
+                }
                 // SQL payload strings are often hundreds of bytes long while
                 // the only interesting bytes are the closing quote and an
                 // occasional escape.  `memchr` uses the platform vector path;
@@ -407,6 +477,16 @@ impl Iterator for SqlSegments<'_> {
                 if self.bytes[close] == b'*' && self.bytes[close + 1] == b'/' {
                     break;
                 }
+                if active {
+                    if let Some(width) = self
+                        .client_charset
+                        .map(|charset| sql_multibyte_len(charset, &self.bytes[close..]))
+                        .filter(|width| *width > 0)
+                    {
+                        close += width;
+                        continue;
+                    }
+                }
                 if active && matches!(self.bytes[close], b'\'' | b'"' | b'`') {
                     let quote = self.bytes[close];
                     let escapes = quote != b'`'
@@ -416,6 +496,12 @@ impl Iterator for SqlSegments<'_> {
                     while close < self.bytes.len() {
                         if escapes && self.bytes[close] == b'\\' {
                             close = (close + 2).min(self.bytes.len());
+                        } else if let Some(width) = self
+                            .client_charset
+                            .map(|charset| sql_multibyte_len(charset, &self.bytes[close..]))
+                            .filter(|width| *width > 0)
+                        {
+                            close += width;
                         } else if self.bytes[close] == quote {
                             close += 1;
                             if self.bytes.get(close) != Some(&quote) {
@@ -461,8 +547,18 @@ impl Iterator for SqlSegments<'_> {
         // Coalesce ordinary code until the next byte that could start a quote
         // or comment. Non-ASCII bytes are copied as part of the run and never
         // sliced individually.
-        self.pos += 1;
+        self.pos += self.client_charset.map_or(1, |charset| {
+            sql_multibyte_len(charset, &self.bytes[self.pos..]).max(1)
+        });
         while self.pos < self.bytes.len() {
+            if let Some(width) = self
+                .client_charset
+                .map(|charset| sql_multibyte_len(charset, &self.bytes[self.pos..]))
+                .filter(|width| *width > 0)
+            {
+                self.pos += width;
+                continue;
+            }
             let current = self.bytes[self.pos];
             if matches!(current, b'\'' | b'"' | b'`')
                 || hash_starts_comment(self.bytes, self.pos)

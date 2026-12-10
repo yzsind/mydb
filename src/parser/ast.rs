@@ -135,7 +135,7 @@ pub enum Statement {
     AnalyzeTable {
         tables: Vec<String>,
         /// `ANALYZE TABLE t PARTITION (...)`; mutually exclusive with histogram.
-        partitions: Option<crate::parser_partition::PartitionTargets>,
+        partitions: Option<crate::parser::partition::PartitionTargets>,
         /// `UPDATE HISTOGRAM ON ...` / `DROP HISTOGRAM ON ...`. `None` is
         /// a plain `ANALYZE TABLE` (full re-sample). Histogram operations
         /// require exactly one table.
@@ -1501,11 +1501,11 @@ pub struct CreateTable {
     /// Oracle-style `PCTUSED = N`. Same semantics as `pctfree`.
     pub pctused: Option<u8>,
     /// `PARTITION BY ...` clause captured from the original SQL by the
-    /// pre-parser (`parser_partition`). `None` means the table is not
+    /// pre-parser (`partition`). `None` means the table is not
     /// partitioned. Carried as the parser AST shape; storage converts
     /// it into [`crate::storage::partitioning::PartitionInfo`] at
     /// CREATE TABLE time.
-    pub partition: Option<crate::parser_partition::PartitionDef>,
+    pub partition: Option<crate::parser::partition::PartitionDef>,
     /// MySQL table options that are accepted, persisted, and echoed by
     /// SHOW CREATE TABLE / information_schema but carry no physical
     /// behaviour in wodenbase (ROW_FORMAT, KEY_BLOCK_SIZE, STATS_*, MAX_ROWS,
@@ -1546,11 +1546,11 @@ pub struct AlterTable {
     /// onto one heap scan. The executor iterates in order and
     /// dispatches batched paths when the shape is amenable.
     pub actions: Vec<AlterAction>,
-    /// Partition-related actions captured by `parser_partition` before
+    /// Partition-related actions captured by `partition` before
     /// sqlparser runs. Empty when the ALTER TABLE statement carries no
     /// partition operations. `action_order` retains their interleaving with
     /// ordinary actions for the atomic compound generation planner.
-    pub partition_actions: Vec<crate::parser_partition::PartitionAction>,
+    pub partition_actions: Vec<crate::parser::partition::PartitionAction>,
     /// Original clause order for statements containing partition actions.
     /// Ordinary column clauses may expand to several consecutive AST actions.
     #[serde(default)]
@@ -3935,7 +3935,7 @@ impl ParseError {
     }
 
     /// Construct a parse error at the start of the input. Used by the
-    /// out-of-tree mini-parsers (e.g. `parser_partition`) that don't
+    /// specialized parsers (e.g. `partition`) that don't
     /// carry per-character spans.
     pub fn at_zero(message: impl Into<String>) -> Self {
         Self {

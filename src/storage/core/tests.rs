@@ -6,6 +6,36 @@ include!("replication_switchover_tests.rs");
 include!("wal_fault_replay_tests.rs");
 
 #[test]
+fn audit1209_failed_rename_compensation_is_visible_and_recovers() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    {
+        let engine = crate::engine::executor::StorageQueryEngine::open(dir.path()).unwrap();
+        engine
+            .execute("CREATE TABLE a(id INT PRIMARY KEY)")
+            .unwrap();
+        engine.execute("INSERT INTO a VALUES(7)").unwrap();
+        FAIL_NEXT_RENAME_COMPENSATION.with(|flag| flag.set(true));
+        let result = engine.execute("RENAME TABLE a TO moved, absent TO target");
+        FAIL_NEXT_RENAME_COMPENSATION.with(|flag| flag.set(false));
+        let err = result.unwrap_err();
+        assert_eq!(err.code(), 1146, "{err:?}");
+        assert!(!err.followup_errors().is_empty(), "{err:?}");
+        assert!(engine.db_handle().ensure_operational().is_err());
+    }
+    let engine = crate::engine::executor::StorageQueryEngine::open(dir.path()).unwrap();
+    let crate::engine::api::QueryResponse::ResultSet(result) = engine
+        .execute("SELECT id FROM a")
+        .unwrap()
+        .materialize()
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(result.rows, vec![vec![Value::Int(7)]]);
+    assert!(engine.execute("SELECT * FROM moved").is_err());
+}
+
+#[test]
 fn release_audit_20261203_background_purge_skips_restored_candidate() {
     let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let db = open_relaxed_test_db(dir.path());
@@ -31953,6 +31983,35 @@ fn in_place_publication_releases_loader_while_waiting_for_readers() {
         loader_available,
         "waiting for a file latch must not retain a loader latch needed by catalog publication"
     );
+}
+
+#[test]
+fn heap_image_identity_sealing_matches_canonical_encoding() {
+    for populated in [false, true] {
+        for flags in [0, HEAP_PAGE_REDUCED_REDO] {
+            for lsn in [0, 42, u64::MAX] {
+                let mut page = Page::new();
+                if populated {
+                    page.insert(b"first row").unwrap();
+                    page.insert(&vec![0xa5; 1024]).unwrap();
+                }
+                page.set_lsn(lsn);
+                for owner in [[0x5a; 16], [0xa5; 16]] {
+                    for id in [1, 1024, u64::from(u32::MAX)] {
+                        let mut canonical = page.clone().encode_into_owned_with_flags(flags);
+                        stamp_page_owner(&mut canonical, &owner, id);
+                        refresh_page_checksum(&mut canonical);
+                        let sealed = page.clone().encode_into_owned_for_page(flags, &owner, id);
+                        assert_eq!(sealed, canonical);
+                        assert!(backup_page_valid(&sealed));
+                        validate_page_owner(&sealed, &owner, id).unwrap();
+                        assert!(validate_page_owner(&sealed, &owner, id + 1).is_err());
+                        assert_eq!(page_lsn(&sealed), lsn);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

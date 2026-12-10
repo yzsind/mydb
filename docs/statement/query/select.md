@@ -130,7 +130,7 @@ WHERE e.amount > 0;
 
 -- Parallel sampling within an explicitly selected partition.
 SELECT /*+ PARALLEL(4) */ COUNT(*)
-FROM events PARTITION (p0)
+FROM sales PARTITION (p2024)
 TABLESAMPLE SYSTEM (10 PERCENT) REPEATABLE (42);
 ```
 

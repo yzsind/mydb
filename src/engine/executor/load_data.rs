@@ -450,7 +450,18 @@ pub(super) fn execute_load_data_with_reader(
                 .iter()
                 .enumerate()
                 .all(|(expected, actual)| expected == *actual);
-        let coercion_plan = build_coercion_plan(&table, &column_indexes);
+        let mut coercion_plan = build_coercion_plan(&table, &column_indexes);
+        if let Some(source) = stmt.charset.as_deref().and_then(restricted_load_charset) {
+            for (op, &column) in coercion_plan.iter_mut().zip(&column_indexes) {
+                if !is_binary_column(&table.columns[column].data_type) {
+                    let inner = std::mem::replace(op, CoercionOp::PassThroughBytes);
+                    *op = CoercionOp::SourceCharset {
+                        source,
+                        inner: Box::new(inner),
+                    };
+                }
+            }
+        }
         let columns = load_columns;
 
         if load_has_triggers(db, &table_name, &stmt) {
@@ -720,6 +731,26 @@ fn charset_needs_transcode(charset: Option<&str>) -> bool {
     }
 }
 
+fn restricted_load_charset(name: &str) -> Option<&'static str> {
+    if name.eq_ignore_ascii_case("ascii") {
+        Some("ascii")
+    } else if name.eq_ignore_ascii_case("utf8mb3") || name.eq_ignore_ascii_case("utf8") {
+        Some("utf8mb3")
+    } else {
+        None
+    }
+}
+
+fn validate_load_source(source: &str, bytes: &[u8]) -> Result<(), QueryError> {
+    crate::charset::validate_bytes_for_charset(source, bytes).map_err(|err| {
+        if source == "utf8mb3" {
+            crate::error::catalog::ER_INVALID_CHARACTER_STRING.error(err.message())
+        } else {
+            err
+        }
+    })
+}
+
 fn is_binary_column(dt: &DataTypeKind) -> bool {
     matches!(
         dt,
@@ -754,6 +785,9 @@ fn field_to_value(
     if is_binary_column(&col.data_type) {
         return Ok(Value::Bytes(bytes));
     }
+    if let Some(source) = charset.and_then(restricted_load_charset) {
+        validate_load_source(source, &bytes)?;
+    }
     if charset_needs_transcode(charset) {
         let text = decode_field_text(&bytes, charset)?;
         return if text.len() <= crate::types::SMALL_STRING_INLINE_CAP {
@@ -780,6 +814,9 @@ fn field_to_value(
 /// `CHARACTER SET` (G3). No/utf8/ascii charset → validated utf8; anything
 /// else → `crate::charset::decode_bytes` (errors 1115/1273 on unknown).
 fn decode_field_text(bytes: &[u8], charset: Option<&str>) -> Result<String, QueryError> {
+    if let Some(source) = charset.and_then(restricted_load_charset) {
+        validate_load_source(source, bytes)?;
+    }
     if charset_needs_transcode(charset) {
         crate::charset::decode_bytes(charset.unwrap(), bytes)
     } else {
@@ -4390,6 +4427,7 @@ struct CompiledLoadRowProgram {
     indexed_columns: Arc<[bool]>,
     auto_increment_idx: Option<usize>,
     timestamp_converter: Option<crate::engine::expr::SessionLocalTimestampConverter>,
+    source_charsets: Arc<[Option<&'static str>]>,
 }
 
 /// Reuse every delimiter match in a SIMD block. The ordinary memchr iterator
@@ -4532,6 +4570,21 @@ impl CompiledLoadRowProgram {
         num_fields: usize,
         prepared_indexes: &[PreparedLoadIndex],
     ) -> Option<Self> {
+        let sources: Vec<_> = coercion_plan
+            .iter()
+            .map(|op| match op {
+                CoercionOp::SourceCharset { source, .. } => Some(*source),
+                _ => None,
+            })
+            .collect();
+        let unwrapped: Vec<_> = coercion_plan
+            .iter()
+            .map(|op| match op {
+                CoercionOp::SourceCharset { inner, .. } => inner.as_ref().clone(),
+                _ => op.clone(),
+            })
+            .collect();
+        let coercion_plan = unwrapped.as_slice();
         if std::env::var("WB_LOAD_DATA_DIRECT_DECODE_DISABLE").is_ok_and(|value| {
             matches!(
                 value.to_ascii_lowercase().as_str(),
@@ -4615,6 +4668,7 @@ impl CompiledLoadRowProgram {
             indexed_columns: Arc::from(indexed_columns),
             auto_increment_idx: table.auto_increment_column_index(),
             timestamp_converter,
+            source_charsets: Arc::from(sources),
         })
     }
 
@@ -4683,6 +4737,11 @@ impl CompiledLoadRowProgram {
             } else {
                 raw_field
             };
+            if !plain_ascii_batch {
+                if let Some(source) = self.source_charsets[field_idx] {
+                    validate_load_source(source, field)?;
+                }
+            }
             match &self.coercion_plan[field_idx] {
                 CoercionOp::SignedInt { min, max, column } => {
                     if let Some(value) = parse_i64_fast(field) {
@@ -5244,6 +5303,10 @@ fn coerce_field_borrowed(field_bytes: &[u8], op: &CoercionOp) -> Result<Value, Q
 
 fn coerce_field_borrowed_strict(field_bytes: &[u8], op: &CoercionOp) -> Result<Value, QueryError> {
     match op {
+        CoercionOp::SourceCharset { source, inner } => {
+            validate_load_source(source, field_bytes)?;
+            coerce_field_borrowed_strict(field_bytes, inner)
+        }
         CoercionOp::SignedInt { min, max, column } => {
             if let Some(v) = parse_i64_fast(field_bytes) {
                 return checked_signed_load_value(v, *min, *max, column);
@@ -6099,6 +6162,10 @@ impl FieldParser {
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 enum CoercionOp {
+    SourceCharset {
+        source: &'static str,
+        inner: Box<CoercionOp>,
+    },
     SignedInt {
         min: i64,
         max: i64,
@@ -6730,6 +6797,10 @@ fn coerce_field(field_bytes: &[u8], op: &CoercionOp) -> Result<Value, QueryError
 
 fn coerce_field_strict(field_bytes: &[u8], op: &CoercionOp) -> Result<Value, QueryError> {
     match op {
+        CoercionOp::SourceCharset { source, inner } => {
+            validate_load_source(source, field_bytes)?;
+            coerce_field_strict(field_bytes, inner)
+        }
         CoercionOp::SignedInt { min, max, column } => {
             if let Some(v) = parse_i64_fast(field_bytes) {
                 return checked_signed_load_value(v, *min, *max, column);

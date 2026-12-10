@@ -15,8 +15,10 @@ format 3, B-tree index file/page formats 27/18 and owner-proof format 2. Native
 backup image 7, local repository `WB_BACKUP_REPOSITORY/4`, object repository
 `WB_OBJECT_BACKUP_REPOSITORY/2`, backup bundle 4 and native replication protocol
 5 reject pre-rename data and peers. See the [generated registry](storage-format-versions.md)
-for all component versions. Semantic view format 3 and collation-key semantics 4
-retain their layouts; the directory fingerprint still changes.
+for all component versions. Semantic view format 3 retains its layout;
+collation-key semantics 7 combine JSON_UNQUOTE result derivation, native weights
+and virtual PAD SPACE ordering.
+The directory fingerprint rejects earlier ordering semantics.
 
 Create a fresh data directory and backup repository. Review logical SQL exports
 and replace the old product namespace before importing. Recreate native
@@ -29,6 +31,11 @@ Keep the original binary, data and keys for recovery, and validate the transfer
 before switching writers. See [changing versions](changing-versions.md) and the
 [generated format registry](storage-format-versions.md). Release notes describe
 the release's migration requirements, rather than later development formats.
+
+Collation key semantics are now version 6. Mainstream legacy comparison keys,
+including latin1 byte ordering and GBK/GB18030 Chinese weights, must not be mixed
+with earlier development indexes or physical replicas. See [Character sets and
+collations](character-sets.md).
 
 ## SQL and retrieval
 

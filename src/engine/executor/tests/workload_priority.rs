@@ -3,6 +3,161 @@ use crate::engine::api::QueryEngine;
 use crate::util::workload::{self, Priority};
 
 #[test]
+fn workload_large_literal_insert_keeps_movable_source_and_executes_once() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE bulk_source(id INT PRIMARY KEY,v DECIMAL(12,2),s VARCHAR(96))")
+        .unwrap();
+    let values = (1..=256)
+        .map(|id| format!("({id},NULL,'escaped''{}中{id}')", "x".repeat(48)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!("INSERT INTO bulk_source VALUES {values}");
+    assert!(sql.len() > super::super::TEXT_DML_SHAPE_MAX_BYTES);
+    let before = engine.statement_cache.stats().size;
+    let mut session = SessionContext::default();
+    let prepared = engine
+        .prepare_execution(&mut session, &sql, None, &[])
+        .unwrap()
+        .unwrap();
+    assert!(
+        session.current_txn.is_none(),
+        "admission must not write rows"
+    );
+    assert!(prepared.cost.is_some());
+    assert_eq!(
+        engine.statement_cache.stats().size,
+        before,
+        "large write payloads must not occupy the reusable AST cache"
+    );
+    assert_eq!(
+        Arc::strong_count(prepared.original_source.lock().as_ref().unwrap()),
+        1,
+        "execution must be able to move the admitted payload"
+    );
+    let _permit = prepared.ticket.acquire_sync(|| Ok(())).unwrap();
+    session.workload = Some(prepared);
+    session.workload_external = true;
+    engine.execute_with_session(&mut session, &sql).unwrap();
+    assert_eq!(
+        rows_of(engine.execute("SELECT COUNT(*) FROM bulk_source").unwrap()),
+        vec![vec![Value::Int(256)]]
+    );
+    assert_eq!(
+        rows_of(
+            engine
+                .execute("SELECT v,s FROM bulk_source WHERE id=1")
+                .unwrap()
+        ),
+        vec![vec![
+            Value::Null,
+            Value::String(format!("escaped'{}中1", "x".repeat(48)))
+        ]]
+    );
+}
+
+#[test]
+fn workload_literal_insert_cost_matches_canonical_binding_and_fallbacks() {
+    use super::super::workload_execution::{estimate_statement_cost, literal_insert_cost};
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine.execute("CREATE TABLE wl(id BIGINT PRIMARY KEY,v DECIMAL(20,4),s VARCHAR(80),b VARBINARY(8),KEY(v))").unwrap();
+    let mut session = SessionContext::default();
+    for sql in [
+        "INSERT INTO wl VALUES(1,NULL,'中',X'0001')",
+        "INSERT IGNORE INTO wl VALUES(-1,-2.1250,'a''b',X'FF'),(2,0,'',NULL)",
+        "REPLACE INTO wl VALUES(9223372036854775807,9.9,'tail',X'')",
+    ] {
+        let source = parse_statement(sql).unwrap();
+        let (cost, deps) = literal_insert_cost(&engine.db, &session, &source).unwrap();
+        let mut canonical = source.clone();
+        super::super::qualify_statement_tables(&engine.db, &session, &mut canonical).unwrap();
+        assert_eq!(
+            Some(cost),
+            estimate_statement_cost(&engine.db, &canonical).unwrap()
+        );
+        assert_eq!(deps.len(), 1);
+        assert_eq!(
+            source,
+            parse_statement(sql).unwrap(),
+            "borrowed costing must not qualify the executable source in place"
+        );
+    }
+    for sql in [
+        "INSERT INTO wl VALUES(1,ABS(-2),'x',NULL)",
+        "INSERT INTO wl VALUES(1,(SELECT COUNT(*) FROM wl),'x',NULL)",
+        "INSERT INTO wl VALUES(1,0,'x',NULL) ON DUPLICATE KEY UPDATE v=SLEEP(0)",
+        "INSERT INTO wl SELECT id,v,s,b FROM wl",
+    ] {
+        assert!(
+            literal_insert_cost(&engine.db, &session, &parse_statement(sql).unwrap()).is_none(),
+            "{sql}"
+        );
+    }
+    engine
+        .execute_with_session(&mut session, "CREATE TEMPORARY TABLE wl(id BIGINT,v INT)")
+        .unwrap();
+    let source = parse_statement("INSERT INTO wl VALUES(1,NULL),(2,-7)").unwrap();
+    let (cost, deps) = literal_insert_cost(&engine.db, &session, &source).unwrap();
+    assert!(
+        deps.is_empty(),
+        "temporary bindings must be resolved by execution"
+    );
+    let mut canonical = source.clone();
+    super::super::qualify_statement_tables(&engine.db, &session, &mut canonical).unwrap();
+    assert_eq!(
+        Some(cost),
+        estimate_statement_cost(&engine.db, &canonical).unwrap()
+    );
+    engine
+        .execute("CREATE TRIGGER wl_bi BEFORE INSERT ON wl FOR EACH ROW SET NEW.v=0")
+        .unwrap();
+    assert!(literal_insert_cost(
+        &engine.db,
+        &SessionContext::default(),
+        &parse_statement("INSERT INTO wl VALUES(1,NULL,'x',NULL)").unwrap()
+    )
+    .is_none());
+}
+
+#[test]
+fn workload_literal_cost_proof_preserves_external_expression_and_trigger_routing() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE effects(id INT PRIMARY KEY,s TEXT)")
+        .unwrap();
+    let prepare = |sql: &str| {
+        engine
+            .prepare_execution(&mut SessionContext::default(), sql, None, &[])
+            .unwrap()
+            .unwrap()
+    };
+    assert!(
+        !prepare("INSERT INTO effects VALUES(1,NULL)")
+            .ticket
+            .external_io
+    );
+    for sql in [
+        "INSERT INTO effects VALUES(1,HTTP_GET(NULL))",
+        "INSERT INTO effects VALUES(1,AI_GENERATE('model','prompt'))",
+    ] {
+        assert!(prepare(sql).ticket.external_io, "{sql}");
+    }
+    engine.execute("CREATE TRIGGER effects_bi BEFORE INSERT ON effects FOR EACH ROW SET NEW.s=HTTP_GET(NULL)").unwrap();
+    assert!(
+        prepare("INSERT INTO effects VALUES(1,NULL)")
+            .ticket
+            .external_io
+    );
+    assert_eq!(
+        rows_of(engine.execute("SELECT COUNT(*) FROM effects").unwrap()),
+        vec![vec![Value::Int(0)]]
+    );
+}
+
+#[test]
 fn workload_embedded_batch_admits_each_child_and_preserves_write_prefix() {
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_test_engine(dir.path());
@@ -205,6 +360,171 @@ fn workload_reuses_active_prepared_select_memo_until_its_dependencies_change() {
         .try_prepare_execution_from_select_memo(&mut session, sql, &[Value::Int(2)], &memo)
         .unwrap()
         .is_none());
+}
+
+#[test]
+fn inline_prepared_select_retains_admission_on_mdl_retry_and_rejects_stale_memos() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE inline_read(id INT PRIMARY KEY, v INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO inline_read VALUES (1,10),(2,20)")
+        .unwrap();
+    let mut reader = SessionContext::default();
+    reader.connection_id = 102;
+    let sql = "SELECT v FROM inline_read WHERE id=?";
+    let parsed = engine.prepare_cached(&mut reader, sql, 1).unwrap();
+    let mut state = crate::engine::api::PreparedSelectMemoState::default();
+    engine
+        .execute_prepared_select(&mut reader, &mut state, &parsed, sql, &[Value::Int(1)])
+        .unwrap()
+        .unwrap();
+    let crate::engine::api::PreparedSelectMemoState::Ready(signed) = &state else {
+        panic!("expected primary key SELECT memo");
+    };
+    let signed = Arc::clone(signed);
+    engine
+        .execute_prepared_select(&mut reader, &mut state, &parsed, sql, &[Value::UInt(1)])
+        .unwrap()
+        .unwrap();
+    reader.workload_spare = reader.workload.take();
+    let crate::engine::api::PreparedSelectMemoState::Ready(mut memo) = state else {
+        panic!("expected primary key SELECT memo");
+    };
+    assert!(!Arc::ptr_eq(&memo, &signed));
+    let params = [Value::Int(2)];
+    let mut permit = None;
+    let attempt = |reader: &mut SessionContext, memo: &mut _, permit: &mut _| {
+        let _catalog = engine.db.catalog_admission().try_read().unwrap();
+        engine.try_execute_prepared_select_inline(reader, memo, &parsed, sql, &params, permit)
+    };
+    let result = attempt(&mut reader, &mut memo, &mut permit)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rows_of(result), vec![vec![Value::Int(20)]]);
+    assert!(Arc::ptr_eq(&memo, &signed));
+    assert!(permit.take().is_some());
+    assert!(reader.workload.is_none());
+
+    let mut blocker = SessionContext::default();
+    blocker.connection_id = 103;
+    engine
+        .execute_with_session(&mut blocker, "LOCK TABLES inline_read WRITE")
+        .unwrap();
+    let error = attempt(&mut reader, &mut memo, &mut permit)
+        .unwrap()
+        .unwrap_err();
+    assert!(crate::storage::is_lock_wait_pending_error(&error));
+    let ticket = Arc::clone(&reader.workload.as_ref().unwrap().ticket);
+    assert_eq!(ticket.priority, Priority::High);
+    assert!(reader.workload_external);
+    assert!(permit.is_some());
+    // The inline attempt has returned, so a catalog publisher can take write
+    // admission while the conflicting metadata lock is still held.
+    drop(engine.db.catalog_admission().write());
+    engine
+        .execute_with_session(&mut blocker, "UNLOCK TABLES")
+        .unwrap();
+    let result = engine
+        .execute_parsed_with_params(
+            &mut reader,
+            sql,
+            Arc::clone(&parsed),
+            params.to_vec(),
+            Arc::from(sql),
+        )
+        .unwrap();
+    assert_eq!(rows_of(result), vec![vec![Value::Int(20)]]);
+    assert!(Arc::ptr_eq(
+        &ticket,
+        &reader.workload.as_ref().unwrap().ticket
+    ));
+    drop(permit.take());
+    reader.workload_spare = reader.workload.take();
+    reader.workload_external = false;
+
+    reader.sysvars.max_execution_time_ms = 1000;
+    assert!(attempt(&mut reader, &mut memo, &mut permit).is_none());
+    reader.sysvars.max_execution_time_ms = 0;
+    engine
+        .execute("ALTER TABLE inline_read ADD COLUMN extra INT")
+        .unwrap();
+    assert!(attempt(&mut reader, &mut memo, &mut permit).is_none());
+    assert!(permit.is_none());
+}
+
+#[test]
+fn admitted_range_selectivity_is_scoped_to_exact_bindings_and_catalog() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE bindings(id BIGINT PRIMARY KEY, v INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO bindings VALUES (1,10),(2,20),(3,30)")
+        .unwrap();
+    engine.execute("ANALYZE TABLE bindings").unwrap();
+    let mut session = SessionContext::default();
+    let sql = "SELECT v FROM bindings WHERE id BETWEEN ? AND ?";
+    let parsed = engine.prepare_cached(&mut session, sql, 2).unwrap();
+    let mut state = crate::engine::api::PreparedSelectMemoState::default();
+    let params = [Value::Int(1), Value::Int(2)];
+    engine
+        .execute_prepared_select(&mut session, &mut state, &parsed, sql, &params)
+        .unwrap()
+        .unwrap();
+    let crate::engine::api::PreparedSelectMemoState::Ready(memo) = &state else {
+        panic!("expected prepared range memo");
+    };
+    let memo = Arc::clone(memo);
+    let execution = engine
+        .try_prepare_execution_from_select_memo(&mut session, sql, &params, &memo)
+        .unwrap()
+        .unwrap();
+    assert!(execution.matches_select_bindings(&engine.db, sql, &memo, &params));
+    for changed in [
+        [Value::Int(2), Value::Int(3)],
+        [Value::UInt(1), Value::Int(2)],
+        [Value::Null, Value::Int(2)],
+    ] {
+        assert!(!execution.matches_select_bindings(&engine.db, sql, &memo, &changed));
+    }
+    session.workload_external = true;
+    session.workload = Some(Arc::clone(&execution));
+    let result = engine
+        .execute_prepared_select(&mut session, &mut state, &parsed, sql, &params)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        rows_of(result),
+        vec![vec![Value::Int(10)], vec![Value::Int(20)]]
+    );
+    engine
+        .execute("ALTER TABLE bindings ADD COLUMN extra INT")
+        .unwrap();
+    assert!(!execution.matches_select_bindings(&engine.db, sql, &memo, &params));
+}
+
+#[test]
+fn workload_bare_transaction_controls_skip_ast_lookup() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    let before = engine.statement_cache.stats();
+    for sql in ["BEGIN", " Commit; ", "ROLLBACK"] {
+        let prepared = engine
+            .prepare_execution(&mut session, sql, None, &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(prepared.cost, Some(0.0));
+        assert_eq!(prepared.ticket.priority, Priority::High);
+        assert!(prepared.ticket.bypass);
+    }
+    let after = engine.statement_cache.stats();
+    assert_eq!(after.hits, before.hits);
+    assert_eq!(after.misses, before.misses);
 }
 
 #[test]

@@ -28,6 +28,7 @@ retain their original scope and measurements.
 | [Historical MyDB 1.0.0 Release Notes](release-notes-1.0.0.md) | Public-preview scope, features, packages, and compatibility boundaries |
 | [Why wodenbase](why-wodenbase.md) | HTAP mixed workloads, AI capabilities, application benefits, and performance evidence |
 | [Feature Overview](feature-overview.md) | Capabilities, limitations, and release maturity |
+| [Character sets and collations](character-sets.md) | Repertoires, conversion, comparisons, and storage compatibility |
 | [Current Source Changes](current-source.md) | Current SQL behavior, credentials, and physical compatibility |
 | [Product Namespace and Migration](wodenbase-renaming.md) | Old-to-new names, server/client configuration, logical transfer, and verification after the rename |
 | [MySQL 8.0 Compatibility](mysql80-compatibility.md) | Supported behavior, intentional differences, and migration boundaries |
@@ -36,6 +37,7 @@ retain their original scope and measurements.
 | [Linux systemd Installation](systemd.md) | Install a downloaded binary as a service and manage startup, shutdown, and logs |
 | [Hardware and OS Requirements](hardware-and-os-requirements.md) | Platforms, toolchains, memory, storage, and sizing |
 | [Docker](docker.md) | Image build, deployment, and container management |
+| [Running on WSL](wsl.md) | Linux data directories, Windows-mounted drives, and permission enforcement |
 | [Reporting Issues](reporting-issues.md) | Environment details, logs, and reproducible issue reports |
 
 ## SQL Reference
@@ -66,6 +68,7 @@ retain their original scope and measurements.
 | [Vector Index Reference](vector-indexes.md) | HNSW/IVF options, quantization, training, and diagnostics |
 | [Full-Text Search](fulltext-search.md) | MATCH, search modes, BM25, ngram, and limits |
 | [Hybrid Search](hybrid-search.md) | Reciprocal rank fusion, branch windows, and relational semantics |
+| [Property Graphs and GraphRAG](graph-rag.md) | GQL, GRAPH_TABLE, online graph indexes/projections, transactions, and offline import |
 | [Spatial Indexes](spatial-indexes.md) | Spatial queries, transactions, persistence, and backup |
 | [LLM and Embedding Calls](ai.md) | Models, encrypted credentials, permissions, generation, and embeddings |
 | [HTTP SQL Functions](http.md) | Bounded outbound HTTP/HTTPS calls from SQL |
@@ -81,6 +84,7 @@ retain their original scope and measurements.
 | [Native Replication](native-replication.md) | Physical replication, role switching, and operations |
 | [MVCC and Locking](mvcc-and-locking.md) | Isolation, locking reads, deadlocks, savepoints, and concurrency diagnostics |
 | [Row-Level Security](row-level-security.md) | Policies, privileges, connection pools, and enforcement boundaries |
+| [ShangMi SQL Functions](shangmi-functions.md) | SM2, SM3, and SM4 application-value cryptography and key/nonce responsibilities |
 | [Online Column Type Change](online-column-type-change.md) | Supported changes, consistency, resources, and recovery |
 | [Server Limits](limits.md) | Capacity limits and configurable subsystem budgets |
 | [Data Directory, Persistence, and Recovery](storage-format.md) | File roles, physical compatibility, durability, and crash recovery |
@@ -98,6 +102,7 @@ retain their original scope and measurements.
 | [SHOW STATUS](show-status.md) | Counters, scope, reset behavior, and compatibility |
 | [Error Codes](error-codes.md) | Error catalog and diagnostic details |
 | [Performance Comparison](performance-comparison.md) | Published measurements, test conditions, and interpretation |
+| [Zone Map No-Index Lookup Benchmark](zone-map-no-index-benchmark.md) | Historical MyDB 1.0.3 vs. MySQL lookup measurements, layout, and selectivity boundaries |
 | [Sysbench: 100M Rows, 300 Clients](sysbench-100m-300clients-2026-11-16.md) | Four five-minute OLTP measurements over a private network, November 16, 2026 |
 | [Cohere 1M HNSW vs. pgvector, November 24](vector-cohere-1m-hnsw-benchmark-2026-11-24.md) | Query-candidate memoization disabled; 32 GiB and 2 GiB throughput, build time, recall, and latency |
 

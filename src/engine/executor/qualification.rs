@@ -1,4 +1,5 @@
 use super::*;
+use std::borrow::Cow;
 
 /// Resolve ALTER's unqualified destination against its source schema once.
 /// Authorization, namespace locking and execution must protect this same key.
@@ -17,6 +18,25 @@ pub(crate) fn qualify_table_name(session: &SessionContext, name: &str) -> String
         return temp;
     }
     qualify_persistent_table_name(session, name)
+}
+
+/// Prepared base-table names are normally already qualified. Borrow that
+/// catalog key when qualification cannot reinterpret it as a temporary name
+/// or as an encoded identifier containing a literal dot.
+pub(super) fn table_lookup_key<'a>(session: &SessionContext, name: &'a str) -> Cow<'a, str> {
+    if session.temp_tables.is_empty()
+        && !name.starts_with('\0')
+        && name.split_once('.').is_some_and(|(database, table)| {
+            !database.is_empty()
+                && !table.is_empty()
+                && !table.contains('.')
+                && database.trim() == database
+                && table.trim() == table
+        })
+    {
+        return crate::storage::naming::normalize_name_cow(name);
+    }
+    Cow::Owned(qualify_table_name(session, name))
 }
 
 pub(crate) fn qualify_persistent_table_name(session: &SessionContext, name: &str) -> String {

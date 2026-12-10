@@ -546,8 +546,6 @@ fn audit93_charset_octets_and_paired_defaults() {
         vec![vec!["utf8mb4", "utf8mb4_bin"]]
     );
     for collation in [
-        "gbk_chinese_ci",
-        "gb18030_chinese_ci",
         "utf8mb4_unicode_520_ci",
         "utf8mb4_turkish_ci",
         "utf8mb4_swedish_ci",

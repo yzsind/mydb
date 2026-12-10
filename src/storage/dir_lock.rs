@@ -90,6 +90,42 @@ impl std::fmt::Debug for DataDirLock {
 }
 
 impl DataDirLock {
+    /// Deletion-only lock for an identity-checked registered staging tree.
+    /// A crashed copy can contain an incomplete control file, so format
+    /// admission is intentionally left to normal database opens. Use a fresh
+    /// descriptor rather than the reopen registry: live same-process staging
+    /// owners must prevent cleanup too.
+    pub(crate) fn lock_staging_for_cleanup(data_dir: &Path) -> Result<std::fs::File, QueryError> {
+        let lock_dir = crate::storage::naming::system_dir(data_dir);
+        let path = lock_dir.join("wodenbase.lock");
+        let failure = |err| {
+            crate::error::catalog::ER_GET_ERRNO
+                .error(format!("failed to lock staging directory: {err}"))
+        };
+        if !std::fs::symlink_metadata(&lock_dir)
+            .map_err(failure)?
+            .is_dir()
+            || !std::fs::symlink_metadata(&path).map_err(failure)?.is_file()
+        {
+            return Err(crate::error::catalog::ER_GET_ERRNO
+                .error("staging lock must be a regular file in a real directory"));
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options.open(path).map_err(failure)?;
+        file.try_lock().map_err(|err| {
+            crate::error::catalog::ER_GET_ERRNO.error(format!(
+                "staging directory is still in use or cannot be locked: {err}"
+            ))
+        })?;
+        Ok(file)
+    }
+
     /// Acquire the exclusive lock for `data_dir`. Returns immediately if
     /// this process already holds it (another live `Database`, or a
     /// crash-simulating `mem::forget`); waits up to [`lock_wait`] for a

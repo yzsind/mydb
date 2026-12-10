@@ -5,6 +5,7 @@
   "registry": "registry+https://github.com/rust-lang/crates.io-index",
   "repository": "https://github.com/blackbeam/rust_mysql_common",
   "patches": [
-    "Upgrade the binlog zstd dependency to 0.14.3 to use the fixed zstd, zstd-safe, and zstd-sys releases."
+    "Upgrade the binlog zstd dependency to 0.14.3 to use the fixed zstd, zstd-safe, and zstd-sys releases.",
+    "Declare build-script Rust inputs and Unix test-wrapper sources explicitly to avoid unrelated package rebuilds."
   ]
 }

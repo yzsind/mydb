@@ -19,7 +19,7 @@ documents link here rather than restating it.
 ## 1. Capability Map
 
 This page describes the current source checkout. See [current source changes](current-source.md)
-for additions after the 1.0.2 release and the required fresh-directory migration.
+for current behavior and the required fresh-directory migration from pre-rename MyDB builds.
 
 | Area | Current implementation |
 | --- | --- |
@@ -69,6 +69,8 @@ wodenbase also offers a PostgreSQL 18-style `INSERT|UPDATE|DELETE ... RETURNING`
 - Row constructor comparisons, NULL-safe equality, LIKE/REGEXP, full-text MATCH, and expression semantics involving MySQL sql_mode, character sets, and collations.
 - `FOR UPDATE`, `FOR SHARE`, NOWAIT, SKIP LOCKED.
 - `EXPLAIN` in TRADITIONAL/JSON/TREE formats, `EXPLAIN ANALYZE`, DML EXPLAIN, `EXPLAIN FOR CONNECTION`, and `EXPLAIN TABLE`.
+- `TABLESAMPLE` supports page/row percentage sampling and bounded row-count samples, with prepared inputs and `REPEATABLE`. Exact ROWS sampling is block-balanced rather than globally uniform. See [sampling semantics](statement/query/select.md#table-sampling).
+- [Property graphs](graph-rag.md) use the same connection and transaction as SQL. `GRAPH_TABLE` exposes read-only graph results to SQL joins, CTEs and hybrid retrieval; graph writes require session binary logging to be off.
 
 ## 3. Data Types and Retrieval
 
@@ -83,7 +85,7 @@ The implemented types include:
 - Structured types: the JSON and GEOMETRY families.
 - wodenbase extension: `VECTOR(n)`.
 
-Character sets, collations, PAD SPACE/NO PAD, binary strings, and the `BINARY` attribute on column definitions all participate in comparisons, sorting, LIKE, functions, and index encoding. `TIMESTAMP` round-trips through UTC using the session `time_zone`, while DATETIME preserves wall-clock time; MySQL 8's default `explicit_defaults_for_timestamp=ON` can be switched to the legacy OFF mode.
+[Character sets and collations](character-sets.md), PAD SPACE/NO PAD, binary strings, and the `BINARY` attribute on column definitions all participate in comparisons, sorting, LIKE, functions, and index encoding. `TIMESTAMP` round-trips through UTC using the session `time_zone`, while DATETIME preserves wall-clock time; MySQL 8's default `explicit_defaults_for_timestamp=ON` can be switched to the legacy OFF mode.
 
 ### 3.2 Indexes
 

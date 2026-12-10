@@ -80,16 +80,31 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.95.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust-build-cache
         with:
-          shared-key: default-test
+          key: default-test
       - uses: ./.github/actions/install-nextest
       - run: mkdir -p /tmp/mydb
       - run: cargo nextest archive --locked --archive-file /tmp/mydb/tests.tar.zst
+      # All workers receive the same history snapshot, including on a cache miss.
+      - uses: actions/cache/restore@v4
+        with:
+          path: /tmp/mydb/ci-test-timings
+          key: ci-test-timings-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ci-test-timings-v1-
+      - name: Select test timing history
+        run: |
+          if [[ -f /tmp/mydb/ci-test-timings/timings.json ]]; then
+            cp /tmp/mydb/ci-test-timings/timings.json /tmp/mydb/test-timings.json
+          else
+            cp scripts/ci_test_timings.json /tmp/mydb/test-timings.json
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: tests-default
-          path: /tmp/mydb/tests.tar.zst
+          path: |
+            /tmp/mydb/tests.tar.zst
+            /tmp/mydb/test-timings.json
           if-no-files-found: error
           overwrite: true
           compression-level: 0
@@ -115,7 +130,9 @@ jobs:
           python3 scripts/run_ci_tests.py
           --archive /tmp/mydb/test-archive/tests.tar.zst
           --output /tmp/mydb/test-run
-          -- --profile ci --no-fail-fast --partition hash:${{ matrix.shard }}/3
+          --shard ${{ matrix.shard }}/3
+          --timings /tmp/mydb/test-archive/test-timings.json
+          -- --profile ci --no-fail-fast
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -135,6 +152,20 @@ jobs:
           BUILD_RESULT: ${{ needs.test-build.result }}
           TEST_RESULT: ${{ needs.test-shard.result }}
         run: test "$BUILD_RESULT" = success && test "$TEST_RESULT" = success
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: test-results-*
+          path: /tmp/mydb/completed-shards
+      - name: Audit full test coverage and refresh duration history
+        run: >-
+          python3 scripts/ci_test_shards.py
+          --reports /tmp/mydb/completed-shards
+          --output /tmp/mydb/ci-test-timings/timings.json
+      - uses: actions/cache/save@v4
+        with:
+          path: /tmp/mydb/ci-test-timings
+          key: ci-test-timings-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
   native-readiness:
     name: Native recovery and binary protocol gates
@@ -144,7 +175,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.95.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust-build-cache
         with:
           key: native-readiness
       - uses: actions/setup-python@v5
@@ -156,6 +187,8 @@ jobs:
       - run: python scripts/test_backup_recovery_wal.py
       - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends mysql-client openssl
       - run: cargo build --locked --features tools --bin wodenbase --bin wodenbase-backup
+      - name: Check JSON_UNQUOTE text and binary collation
+        run: WB_BIN=target/debug/wodenbase python scripts/test_json_unquote_collation.py
       - run: cargo build --locked --manifest-path clients/wodenbase-cli/Cargo.toml
       - run: python scripts/test_documentation_examples.py --binary target/debug/wodenbase --output /tmp/mydb/documentation-examples-ci
       - run: python clients/wodenbase-cli/tests/acceptance.py --cli clients/wodenbase-cli/target/debug/wodenbase-cli --server-binary target/debug/wodenbase --output /tmp/mydb/cli-acceptance-ci

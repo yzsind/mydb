@@ -347,7 +347,12 @@ fn audit_reports_binlog_context_keeps_database_collation_independent() {
         crate::charset::resolve_client_charset_id(28).unwrap().name,
         "gbk"
     );
-    assert!(crate::charset::resolve_collation("gbk_chinese_ci").is_err());
+    assert_eq!(
+        crate::charset::resolve_collation("gbk_chinese_ci")
+            .unwrap()
+            .id,
+        28
+    );
     let (_dir, engine) = engine();
     let mut session = SessionContext::default();
     session.current_database.clear();

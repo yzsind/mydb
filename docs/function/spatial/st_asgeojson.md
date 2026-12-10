@@ -26,7 +26,11 @@ Returns a JSON document containing the GeoJSON representation; returns SQL NULL 
 SELECT ST_ASGEOJSON(ST_GEOMFROMTEXT('POINT(1 2)'));
 ```
 
-Result: {"type": "Point", "coordinates": [1, 2]}
+Result:
+
+```text
+{"type": "Point", "coordinates": [1.0, 2.0]}
+```
 
 ## Notes
 

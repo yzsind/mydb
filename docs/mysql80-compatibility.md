@@ -95,6 +95,20 @@ results or affected-row counts with MySQL:
 - When several columns in one strict INSERT are invalid, the first reported
   error can differ because expressions are evaluated before row coercion. The
   rejected statement remains atomic.
+- Scalar operand evaluation is not suppressed just because a comparison has
+  a NULL operand, or because IS NULL/COUNT can sometimes infer non-nullability.
+  Invalid JSON paths and arithmetic overflow still raise their normal errors.
+  Use CASE to guard computations that must not execute.
+- Date-only TIMEDIFF operands denote midnight on their calendar dates:
+  `TIMEDIFF('2024-01-01','2023-12-31')` returns `24:00:00`.
+- Unicode comparisons may promote utf8mb3 text and utf8mb4 literals to a common
+  Unicode domain instead of rejecting a supplementary character literal with
+  MySQL error 1267. Persisting four-byte characters in an utf8mb3 column remains
+  invalid. Regular expressions consistently reject mixed binary/text operands
+  with error 3995, including when a numeric subject is converted to text.
+- Error locations and explanatory messages need not use MySQL's exact English
+  wording. JSON argument-type errors use the JSON error family; strict writes
+  of non-finite DOUBLE strings use error 1367. These are explicit rejections.
 - For very large finite DOUBLE values, `ROUND`/`TRUNCATE` preserve the input
   when the requested decimal positions are below its numeric resolution;
   `FORMAT` renders that finite result instead of an intermediate-overflow zero.
@@ -340,12 +354,18 @@ for syntax and operational limits.
 The UCA 9.0 collations implemented for SQL use are `utf8mb4_0900_ai_ci` and `utf8mb4_0900_bin`. Other registered `utf8mb4_*0900*` variants, including accent-sensitive and locale-tailored variants, return error 1235 when selected by name or handshake ID and are not marked compiled in collation metadata. They do not silently fall back to approximate Unicode comparisons.
 
 UCA 5.2 (`*_unicode_520_ci`), unimplemented locale-tailored legacy UCA
-variants, `gbk_chinese_ci`, `gb18030_chinese_ci`, and `latin1_general_cs`
-are also rejected with 1235 instead of using approximate weights. Use an
+variants and `latin1_general_cs` are also rejected with 1235 instead of using approximate weights. Use an
 implemented Unicode collation or an explicitly selected binary collation
 such as `gbk_bin` when only byte ordering is required. A conversion or
 introducer that selects an unimplemented default collation is also rejected;
 charset encoding support alone does not imply locale comparison support.
+
+GBK and GB18030 support their default `gbk_chinese_ci` and
+`gb18030_chinese_ci` collations, including `SET NAMES`, comparisons, LIKE,
+indexes and weight strings. GB18030 uses MySQL 8.0.46's GB18030-2005 mappings;
+web-encoding extensions such as standalone `0x80` are not accepted. latin1
+binary ordering uses latin1 character codes, and legacy case conversion
+respects the source charset's repertoire. See [Character sets and collations](character-sets.md).
 
 BOOLEAN is a TINYINT-compatible alias. wodenbase does not implement the physical
 row formats of the MySQL storage engines; `ENGINE=InnoDB` is a compatibility
@@ -505,9 +525,16 @@ access paths; index use is not guaranteed for every correlated comparison.
 TIMESTAMP comparisons against local wall times retain scan evaluation in named/system
 time zones, where daylight-saving transitions can break a single UTC index bound.
 
+Eligible single-table LATERAL bodies reuse a parameterized compiled plan within
+one statement, rebinding correlated integer columns for each outer row. Direct
+comparisons between identical declared integer domains can retain deferred index
+bounds, including NULL bindings and unsigned values. Other correlated domains,
+preflight-only sources, locking reads, and nested-query shapes retain the general
+per-row path. Plans and results are not shared across statement invocations.
+
 Static EXPLAIN (traditional, TREE and JSON) describes LATERAL derived joins as
-structural dependent blocks. Inner access paths are chosen after binding each
-outer row, so these blocks do not advertise a fixed index or row estimate.
+structural dependent blocks. Inner access paths are chosen during execution,
+so these blocks do not advertise a fixed index or row estimate.
 Direct EXPLAIN ANALYZE of these joins returns 1235 without executing the query.
 LATERAL inside materialized CTE definitions continues to use the CTE ANALYZE path.
 
