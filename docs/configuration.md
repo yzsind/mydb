@@ -23,7 +23,7 @@ The default MySQL protocol port is `8738`. Override it with `--port`,
 ## Startup Log
 
 Startup output begins with the wodenbase product version, MySQL compatibility
-version, build date, and ASCII banner. The complete server version string is
+version, build date, and Unicode text banner. The complete server version string is
 also available with `wodenbase --version` or `wodenbase -V` without starting the server.
 
 By default, startup reports one recovery summary followed by the MySQL listening

@@ -222,8 +222,11 @@ vertical output, TLS, and query cancellation. See the [client manual](docs/woden
 
 ### Build and connect
 
-Install Rust 1.95 or newer, a native C toolchain, Perl, and a MySQL 8.0 client;
-the shell commands below target macOS and Linux.
+Install Rust through rustup, a native C/C++ toolchain, Perl, and a MySQL 8.0
+client. Cargo uses the repository's pinned Rust 1.95.0 toolchain from
+`rust-toolchain.toml`; the shell commands below target macOS and Linux. See
+[build requirements](docs/hardware-and-os-requirements.md#build-toolchain-building-from-source)
+for platform details.
 
 ```bash
 git clone https://github.com/yzsind/wodenbase.git wodenbase

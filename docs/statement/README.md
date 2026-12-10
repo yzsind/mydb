@@ -116,6 +116,7 @@ The table lists canonical statement entry points; slash-separated names share a 
 
 | Family | Statements |
 | --- | --- |
+| Property graphs | [CREATE/DROP GRAPH, session graph selection, graph DML, graph indexes/projections, and GRAPH_TABLE](../graph-rag.md); supported GQL subset and transaction/privilege boundaries |
 | API credentials | [CREATE API KEY](account/create-api-key.md), [SHOW API KEY](account/show-api-key.md), [SHOW API KEYS](account/show-api-keys.md), [DROP API KEY](account/drop-api-key.md), [ROTATE API KEY MASTER KEY](account/rotate-api-key-master-key.md) |
 | Row policies | [CREATE POLICY](security/create-policy.md), [ALTER POLICY](security/alter-policy.md), [DROP POLICY](security/drop-policy.md), [SHOW CREATE POLICY](security/show-create-policy.md), [ENABLE/DISABLE ROW LEVEL SECURITY](security/alter-row-security.md) |
 | Trusted context | [SET RLS CONTEXT](security/set-rls-context.md), [RESET RLS CONTEXT](security/reset-rls-context.md) |

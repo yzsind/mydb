@@ -186,12 +186,28 @@ for a single statement that also searches text and vectors.
 
 ## Retrieve passages in one snapshot
 
-Start wodenbase against a fresh local data directory. Install
-`mysql-connector-python` in a Python environment and run the example:
+From the repository root, build and start wodenbase on an unused local port
+with a fresh data directory:
+
+```sh
+cargo build --locked --bin wodenbase
+./target/debug/wodenbase --host 127.0.0.1 --port 4837 \
+  --data-dir /tmp/mydb/graph-rag-example/data
+```
+
+In another terminal, install `mysql-connector-python` in a Python environment
+and run the example from the same checkout:
 
 ```sh
 python examples/graph-rag/retrieve.py --port 4837
 ```
+
+The script defaults to database `test` and the local bootstrap credentials
+`root`/`root`. Set `MYSQL_USER` and `MYSQL_PASSWORD` for another account, and
+use `--database` to select an existing disposable database. These are the
+example script's inputs; the server's startup password setting remains
+`WB_ROOT_PASSWORD`. Graph writes require binary logging to be disabled for the
+session; use a fresh server with the default `log_bin=OFF` for this rehearsal.
 
 The example creates a graph, a document table, and a vector index. It opens a
 `REPEATABLE READ` read-only transaction, retrieves vector seeds with SQL,

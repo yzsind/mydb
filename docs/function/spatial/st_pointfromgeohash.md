@@ -19,7 +19,7 @@ ST_POINTFROMGEOHASH(geohash, srid)
 
 ## Return Value
 
-Returns a GEOMETRY value; returns `NULL` when any required argument is `NULL`.
+Returns a POINT with the requested SRID; returns `NULL` when any required argument is `NULL`. Longitude and latitude use the same cell-bounded decimal rounding as ST_LONGFROMGEOHASH and ST_LATFROMGEOHASH. Coordinate order follows the target SRS: SRID 0 uses longitude/latitude, while EPSG:4326 uses latitude/longitude. This assigns an SRS; it does not perform a projection transform.
 
 ## Examples
 
@@ -27,7 +27,11 @@ Returns a GEOMETRY value; returns `NULL` when any required argument is `NULL`.
 SELECT ST_ASTEXT(ST_POINTFROMGEOHASH('wx4fbxxf',0));
 ```
 
-Result: `POINT(116.39997482299805 39.90002632141113)`.
+Result:
+
+```text
+POINT(116.4 39.9)
+```
 
 ## Notes
 

@@ -9,7 +9,8 @@ the backup tool. Historical MyDB downloads contain the earlier client; see the
 
 ## Build and connect
 
-Build from the repository root with Rust 1.95 or newer:
+Build from the repository root using the Rust toolchain pinned in
+`rust-toolchain.toml` (currently 1.95.0):
 
 ```sh
 cargo build --locked --release --manifest-path clients/wodenbase-cli/Cargo.toml

@@ -60,11 +60,13 @@ def main() -> int:
     pages = [
         ROOT / 'README.md', ROOT / 'readme_cn.md',
         ROOT / 'examples/README.md', ROOT / 'clients/wodenbase-cli/README.md',
+        *sorted((ROOT / 'crates').glob('*/README.md')),
         *sorted((ROOT / 'docs').rglob('*.md')),
     ]
     known_anchors = {}
     errors = []
     checked = 0
+    indexed_guides = set()
     for page in pages:
         source = prose(page.read_text(encoding='utf-8'))
         for match in [*LINK.finditer(source), *REFERENCE.finditer(source),
@@ -75,6 +77,8 @@ def main() -> int:
                 continue
             checked += 1
             target = (page.parent / unquote(url.path)).resolve() if url.path else page
+            if page == ROOT / 'docs/README.md':
+                indexed_guides.add(target)
             line = source.count('\n', 0, match.start()) + 1
             location = f'{page.relative_to(ROOT)}:{line}'
             if not target.is_relative_to(ROOT):
@@ -88,6 +92,9 @@ def main() -> int:
                     known_anchors[target] = anchors(target.read_text(encoding='utf-8'))
                 if unquote(url.fragment) not in known_anchors[target]:
                     errors.append(f'{location}: missing heading: {destination}')
+    for guide in sorted((ROOT / 'docs').glob('*.md')):
+        if guide.name != 'README.md' and guide not in indexed_guides:
+            errors.append(f'docs/README.md: missing guide entry: {guide.name}')
     if errors:
         print('\n'.join(errors), file=sys.stderr)
         return 1

@@ -93,6 +93,7 @@ events unless its value was explicitly stored in an ordinary user column.
 This extension does not add Oracle ROWID/UROWID data types, text address
 formats, CHARTOROWID/ROWIDTOCHAR, or trigger OLD/NEW pseudocolumn fields.
 
-Persisted partition tags use catalog format 69 and later; the current catalog
-format is listed in [Format Versions](storage-format-versions.md), which also
-defines which earlier data directories remain openable.
+Partition tags are persisted in the catalog. Use the current
+[format registry](storage-format-versions.md) and
+[version-change guide](changing-versions.md) to check physical compatibility;
+an older build's ROWID support does not make its data directory openable.

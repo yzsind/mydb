@@ -31,6 +31,10 @@ have their varying fields and preconditions called out explicitly. Without an
 outer ORDER BY, displayed row order is illustrative. SQL NULL, JSON null and
 the text `NULL` are distinct; function pages identify the relevant case.
 
+`IS_PRIME`, `PRIME`, and `PRIME_FACTORS` have a dedicated
+[prime-function reference](../prime-functions.md), including arbitrary-precision
+inputs, probable-prime results and resource limits.
+
 `MATCH (...) AGAINST (...)` is full-text search syntax rather than a regular function call; see [Full-text search](../fulltext-search.md). `generate_series` is a table function; see [`../generate-series.md`](../generate-series.md) separately.
 
 ## Reproducing examples
