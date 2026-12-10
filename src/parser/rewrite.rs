@@ -68,8 +68,8 @@ pub(super) struct PostParseState {
     pub(super) create_index_spatial: bool,
     pub(super) update_modifiers: UpdateModifiers,
     pub(super) delete_modifiers: DeleteModifiers,
-    pub(super) partition_for_create: Option<crate::parser_partition::PartitionDef>,
-    pub(super) partition_actions_for_alter: Vec<crate::parser_partition::PartitionAction>,
+    pub(super) partition_for_create: Option<crate::parser::partition::PartitionDef>,
+    pub(super) partition_actions_for_alter: Vec<crate::parser::partition::PartitionAction>,
     pub(super) fulltext_parsers: Vec<FulltextOptions>,
     pub(super) create_table_pct_override: CreateTablePctOverride,
     pub(super) create_zone_options: Vec<(String, String)>,
@@ -285,8 +285,8 @@ pub(super) fn strip_partition_clauses(
 ) -> Result<
     (
         std::borrow::Cow<'_, str>,
-        Option<crate::parser_partition::PartitionDef>,
-        Vec<crate::parser_partition::PartitionAction>,
+        Option<crate::parser::partition::PartitionDef>,
+        Vec<crate::parser::partition::PartitionAction>,
     ),
     ParseError,
 > {
@@ -317,12 +317,12 @@ pub(super) fn strip_partition_clauses(
         return Ok((std::borrow::Cow::Borrowed(sql), None, Vec::new()));
     }
     if create {
-        let (stripped, part) = crate::parser_partition::extract_create_table_partition(sql)?;
+        let (stripped, part) = crate::parser::partition::extract_create_table_partition(sql)?;
         // `extract_create_table_partition` always allocates; preserve owned.
         return Ok((std::borrow::Cow::Owned(stripped), part, Vec::new()));
     }
     if alter {
-        let (stripped, actions) = crate::parser_partition::extract_alter_partition_actions(sql)?;
+        let (stripped, actions) = crate::parser::partition::extract_alter_partition_actions(sql)?;
         return Ok((std::borrow::Cow::Owned(stripped), None, actions));
     }
     Ok((std::borrow::Cow::Borrowed(sql), None, Vec::new()))
@@ -936,7 +936,7 @@ fn parse_manual_alter_actions(sql: &str) -> Result<Option<Statement>, ParseError
     }
     let table_sql = &sql[head[2].0.span.start..head[end - 1].0.span.end];
     let (stripped, partitions, order) =
-        crate::parser_partition::extract_alter_partition_actions_ordered(sql)?;
+        crate::parser::partition::extract_alter_partition_actions_ordered(sql)?;
     if !partitions.is_empty() {
         let parsed = parse_statement(&stripped)?;
         let Statement::AlterTable(mut table) = parsed else {
@@ -946,10 +946,10 @@ fn parse_manual_alter_actions(sql: &str) -> Result<Option<Statement>, ParseError
         let mut next_action = 0;
         for clause in order {
             match clause {
-                crate::parser_partition::AlterClause::Partition(index) => {
+                crate::parser::partition::AlterClause::Partition(index) => {
                     table.action_order.push(AlterActionOrder::Partition(index))
                 }
-                crate::parser_partition::AlterClause::Regular(fragment) => {
+                crate::parser::partition::AlterClause::Regular(fragment) => {
                     let parsed = parse_statement(&fragment)?;
                     let Statement::AlterTable(fragment) = parsed else {
                         return Ok(Some(parsed));

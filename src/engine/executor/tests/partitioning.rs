@@ -215,7 +215,7 @@ fn partition_audit_1001_hex_literals_and_trailing_ddl() {
     engine.execute("INSERT INTO tg VALUES(1),(20)").unwrap();
     // The engine API intentionally supports batches. The extractor itself
     // must reject a second statement rather than swallowing its source.
-    assert!(crate::parser_partition::extract_alter_partition_actions(
+    assert!(crate::parser::partition::extract_alter_partition_actions(
         "ALTER TABLE tg DROP PARTITION p0; SELECT 1"
     )
     .is_err());

@@ -40,6 +40,7 @@ mod intrinsic;
 mod manual;
 mod names;
 pub use names::{BoundName, QualifiedName};
+pub mod partition;
 mod print;
 mod query_ref;
 pub(crate) mod query_shape;
