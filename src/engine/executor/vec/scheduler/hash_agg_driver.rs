@@ -381,6 +381,7 @@ where
             let params = params_snapshot.clone();
             let mut meter = progress.as_ref().map(|progress| progress.worker_meter());
             handles.push(scope.spawn(move || {
+                let _heap_reclaim = crate::engine::memory_reclaimer::LocalHeapReclaimOnDrop::new();
                 let mut abort_guard = WorkerAbortGuard::new(abort);
                 let _cancel_guard = token.map(crate::engine::cancel::enter);
                 let _vector_mode = crate::engine::executor::vec::config::enter_mode(vector_mode);
@@ -731,6 +732,8 @@ fn merge_rollup_partitions(
                 let params = params.clone();
                 let cancellation = cancellation.clone();
                 scope.spawn(move || {
+                    let _heap_reclaim =
+                        crate::engine::memory_reclaimer::LocalHeapReclaimOnDrop::new();
                     let _cancel = cancellation.map(crate::engine::cancel::enter);
                     let _mode = crate::engine::executor::vec::config::enter_mode(mode);
                     let run = || -> Result<Vec<_>, QueryError> {
@@ -1321,6 +1324,7 @@ fn parallel_finalize_stream(
         let params = params.clone();
         let cancel_token = cancel_token.clone();
         workers.push(crate::util::thread_spawn::spawn(move || {
+            let _heap_reclaim = crate::engine::memory_reclaimer::LocalHeapReclaimOnDrop::new();
             let _cancel_guard = cancel_token.map(crate::engine::cancel::enter);
             let _vector_mode = crate::engine::executor::vec::config::enter_mode(vector_mode);
             let run = || -> Result<(), QueryError> {

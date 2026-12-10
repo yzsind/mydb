@@ -486,7 +486,13 @@ fn worker_loop(
         // sustained load this never hits `Empty`, so the park path is cold.
         loop {
             match injector.steal() {
-                Steal::Success(task) => task(&sleeper),
+                Steal::Success(task) => {
+                    let started = std::time::Instant::now();
+                    task(&sleeper);
+                    if started.elapsed() >= std::time::Duration::from_millis(50) {
+                        crate::engine::memory_reclaimer::reclaim_local_allocator_cached_memory();
+                    }
+                }
                 Steal::Empty => break,
                 Steal::Retry => continue,
             }

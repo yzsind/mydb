@@ -1876,6 +1876,8 @@ impl<'a> ExternalSortBatchOperator<'a> {
                 let budget = budget.clone();
                 let spill_schema = spill_schema.clone();
                 handles.push(scope.spawn(move || -> WorkerOutput {
+                    let _heap_reclaim =
+                        crate::engine::memory_reclaimer::LocalHeapReclaimOnDrop::new();
                     let _cancel = cancellation.map(crate::engine::cancel::enter);
                     let _mode = super::config::enter_mode(mode);
                     let run = || -> WorkerOutput {
