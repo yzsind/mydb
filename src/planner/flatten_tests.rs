@@ -121,6 +121,7 @@ fn flattens_sum_over_grouped_case_key_and_rollup() {
     let Expr::Case {
         conditions,
         results,
+        else_result,
         ..
     } = &select.group_by[0]
     else {
@@ -133,7 +134,10 @@ fn flattens_sum_over_grouped_case_key_and_rollup() {
         matches!(&conditions[0], Expr::IsNull(inner) if matches!(&**inner, Expr::Identifier(name) if name == "k"))
     );
     assert!(matches!(&results[0], Expr::Literal(Literal::String(value)) if value == "未知"));
-    assert!(matches!(&results[1], Expr::Identifier(name) if name == "k"));
+    assert!(matches!(
+        else_result.as_deref(),
+        Some(Expr::Identifier(name)) if name == "k"
+    ));
 
     let items = projection_exprs(&select);
     assert_eq!(items.len(), 4);

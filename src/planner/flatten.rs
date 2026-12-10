@@ -144,6 +144,7 @@ fn build_merged_select(db: &Database, outer: &Select) -> Option<Select> {
     merged.projection = projection;
     merged.group_by = merged_group_by;
     merged.group_by_modifier = outer.group_by_modifier;
+    merged.grouping_sets = outer.grouping_sets.clone();
     merged.having = None;
     merged.order_by = outer.order_by.clone();
     merged.limit = None;
@@ -179,11 +180,11 @@ fn outer_is_candidate(select: &Select) -> bool {
         && select.joins.is_empty()
         && select.selection.is_none()
         && !select.group_by.is_empty()
-        && matches!(
-            select.group_by_modifier,
-            GroupByModifier::None | GroupByModifier::Rollup
-        )
-        && select.grouping_sets.is_empty()
+        && match select.group_by_modifier {
+            GroupByModifier::None => select.grouping_sets.is_empty(),
+            GroupByModifier::Rollup => is_plain_rollup_sets(select),
+            GroupByModifier::Cube | GroupByModifier::GroupingSets => false,
+        }
         && select.having.is_none()
         && select.limit.is_none()
         && select.offset.is_none()
@@ -207,6 +208,27 @@ fn outer_is_candidate(select: &Select) -> bool {
             .group_by
             .iter()
             .all(|key| !expr_contains_window_or_subquery(key))
+}
+
+/// `WITH ROLLUP` is expanded by the parser into the prefix grouping sets for
+/// its keys (`[[0], [0,1], ..., []]`). Accept only that canonical expansion so
+/// a user-written `GROUPING SETS` list is never mistaken for ROLLUP.
+fn is_plain_rollup_sets(select: &Select) -> bool {
+    let width = select.group_by.len();
+    if select.grouping_sets.is_empty() {
+        return true;
+    }
+    if select.grouping_sets.len() != width + 1 {
+        return false;
+    }
+    select
+        .grouping_sets
+        .iter()
+        .enumerate()
+        .all(|(position, set)| {
+            let len = width - position;
+            set.len() == len && set.iter().copied().eq(0..len)
+        })
 }
 
 /// Inner derived block shape whose grouped output can be re-aggregated.
