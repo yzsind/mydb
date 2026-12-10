@@ -505,6 +505,29 @@ pub(crate) fn reclaim_local_allocator_cached_memory() {
     }
 }
 
+/// Collect this thread's allocator heap on drop when the thread performed
+/// enough work to have accumulated free pages. Used by short-lived parallel
+/// execution workers that are not part of the long-lived blocking pool.
+pub(crate) struct LocalHeapReclaimOnDrop {
+    started: std::time::Instant,
+}
+
+impl LocalHeapReclaimOnDrop {
+    pub(crate) fn new() -> Self {
+        Self {
+            started: std::time::Instant::now(),
+        }
+    }
+}
+
+impl Drop for LocalHeapReclaimOnDrop {
+    fn drop(&mut self) {
+        if self.started.elapsed() >= LONG_STATEMENT_RECLAIM_THRESHOLD {
+            reclaim_local_allocator_cached_memory();
+        }
+    }
+}
+
 /// Collect on the allocation owner's thread at a completed phase/task
 /// boundary. Ordinary small tasks perform no OS sampling or allocator walk.
 /// Active peers retain their heaps; all admission ceilings remain unchanged.

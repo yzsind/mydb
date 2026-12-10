@@ -1418,6 +1418,7 @@ fn spawn_level_worker(
     let cancellation = context.cancellation().clone();
 
     let worker = thread::spawn(move || {
+        let _heap_reclaim = crate::engine::memory_reclaimer::LocalHeapReclaimOnDrop::new();
         let tx_err = tx.clone();
         let result = context.run(&db, || -> Result<(), QueryError> {
             let upstream = open_levels(&db, txn, levels, tail, tail_display_keys, true, prebuilt)?;

@@ -632,6 +632,8 @@ fn run_parallel_unique_build_count_probe(
             senders.push(sender);
             handles.push(
                 scope.spawn(move || -> Result<ParallelDirectCountPartial, QueryError> {
+                    let _heap_reclaim =
+                        crate::engine::memory_reclaimer::LocalHeapReclaimOnDrop::new();
                     let mut counts = aggregate_sources
                         .iter()
                         .map(|_| vec![0u64; groups])
