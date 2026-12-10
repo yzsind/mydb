@@ -5076,16 +5076,41 @@ impl QueryEngine for StorageQueryEngine {
                 column_type,
                 &source,
             );
-            // COM_FIELD_LIST appends a lenenc default-value string after the
-            // standard ColumnDefinition41. Strict clients (mysql 9.6 cli's
-            // auto-rehash among them) treat a missing tail as a protocol
-            // error and silently drop the connection — the next user query
-            // then surfaces as ER_LOST_CONNECTION on a fresh socket. We
-            // emit an empty default (lenenc 0) — matching what mysqld
-            // sends for columns without an explicit DEFAULT — which is
-            // enough to keep the protocol in sync. Filling in real default
-            // values is a separate enhancement.
-            crate::mysql::protocol::write_lenenc_int(&mut packet, 0);
+            // The legacy extension carries a value, including SQL NULL;
+            // an empty string is a distinct default and must not stand in
+            // for missing/nullable defaults. Never evaluate DEFAULT functions.
+            let default = if let Some(expr) = &column.default_expr {
+                Some(Value::String(expr.clone()))
+            } else if let Some(value) = &column.default {
+                Some(value.clone())
+            } else if !column.nullable && column.generated_expr.is_none() {
+                insert::implicit_default_for_type(&column.data_type)
+            } else {
+                None
+            };
+            match default {
+                None | Some(Value::Null) => packet.push(0xfb),
+                Some(value) => {
+                    let bytes = match value {
+                        Value::Bytes(bytes) => bytes,
+                        value => crate::charset::encode_string_with_replacement(
+                            session
+                                .character_set_results
+                                .as_deref()
+                                .or_else(|| {
+                                    source
+                                        .collation_id
+                                        .and_then(crate::charset::resolve_collation_id)
+                                        .map(|info| info.charset)
+                                })
+                                .unwrap_or(crate::charset::DEFAULT_CHARSET),
+                            &value.to_display_string(),
+                        )?,
+                    };
+                    crate::mysql::protocol::write_lenenc_int(&mut packet, bytes.len() as u64);
+                    packet.extend_from_slice(&bytes);
+                }
+            }
             out.push(packet);
         }
         Ok(out)

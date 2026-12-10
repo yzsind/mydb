@@ -5399,6 +5399,10 @@ fn validate_having_visible_columns(
             _ => None,
         };
         if scope.column_matches(qualifier, name, true) == 0 {
+            if scope.outer.is_none() {
+                return Err(crate::error::catalog::ER_BAD_FIELD_ERROR
+                    .error(format!("Unknown column '{name}' in 'having clause'")));
+            }
             return Ok(false);
         }
         let mut group_column = false;

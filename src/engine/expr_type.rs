@@ -2164,6 +2164,16 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
             let input = infer_expr_type(expr, context);
             match op {
                 UnaryOp::Not => boolean_result(input.nullable),
+                UnaryOp::BitNot
+                    if matches!(
+                        input.kind,
+                        String {
+                            kind: StringKind::Binary | StringKind::Blob
+                        }
+                    ) && !crate::engine::expr::expr_is_numeric_hexbit_literal(expr) =>
+                {
+                    input
+                }
                 UnaryOp::BitNot => ExprType::new(
                     Integer {
                         width: IntegerWidth::Big,
@@ -2172,6 +2182,19 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                     input.nullable,
                 ),
                 UnaryOp::Neg => {
+                    if matches!(expr.as_ref(), Expr::Literal(Literal::Int(i64::MIN)))
+                        || matches!(expr.as_ref(), Expr::Unary {op: UnaryOp::Neg,expr}
+                            if matches!(expr.as_ref(),Expr::Literal(Literal::UInt(v)) if *v==(i64::MAX as u64)+1))
+                    {
+                        return ExprType::new(
+                            Decimal {
+                                precision: 20,
+                                scale: 0,
+                                unsigned: false,
+                            },
+                            input.nullable,
+                        );
+                    }
                     let mut result = input;
                     match &mut result.kind {
                         Integer { width, unsigned } => {
@@ -2306,6 +2329,12 @@ fn infer_expr_type_checked(expr: &Expr, context: &TypeContext<'_>) -> ExprType {
                 return descriptor;
             }
             let normalized = crate::engine::sys_schema::NormalizedFuncName::new(name);
+            if normalized.as_str() == "FROM_UNIXTIME" && args.len() == 2 {
+                return fixed_string_result(None, true);
+            }
+            if normalized.as_str() == "__LIKE_DYNAMIC_ESCAPE" {
+                return boolean_result(true);
+            }
             if crate::engine::vector::sql::returns_vector(normalized.as_str()) {
                 let string = |expr: &Expr| -> Option<std::string::String> {
                     match expr {

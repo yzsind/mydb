@@ -14,7 +14,7 @@ NAME_CONST(name, value)
 
 | Parameter | Required | Accepted Types | Description |
 | --- | --- | --- | --- |
-| `name` | Yes | String | Literal name string; use AS for the output column label in wodenbase. |
+| `name` | Yes | String or numeric literal | Literal name; use AS for the output column label in wodenbase. |
 | `value` | Yes | Literal scalar | The value to return; arbitrary expressions are rejected |
 
 ## Return Value

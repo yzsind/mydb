@@ -167,7 +167,7 @@ fn field_list_packet_carries_trailing_default_value() {
         }
     }
 
-    let defaults: Vec<String> = packets
+    let defaults: Vec<Option<String>> = packets
         .iter()
         .map(|p| {
             let mut pos = 0;
@@ -179,22 +179,21 @@ fn field_list_packet_carries_trailing_default_value() {
             assert_eq!(p[pos], 0x0c, "expected 0x0c length-of-fixed marker");
             pos += 1 + 2 + 4 + 1 + 2 + 1 + 2; // collation+length+type+flags+decimals+filler
                                               // trailing default value (COM_FIELD_LIST extension)
+            if p[pos] == 0xfb {
+                assert_eq!(pos + 1, p.len());
+                return None;
+            }
             let l = read_lenenc(p, &mut pos).expect("default-value lenenc");
             let s = std::str::from_utf8(&p[pos..pos + l as usize])
                 .unwrap()
                 .to_string();
             pos += l as usize;
             assert_eq!(pos, p.len(), "no trailing garbage after default value");
-            s
+            Some(s)
         })
         .collect();
 
-    // All three currently report empty — the protocol fix is just about
-    // emitting the lenenc tail so the client stays in sync. Surfacing
-    // the actual DEFAULT expression is a separate enhancement.
-    for d in &defaults {
-        assert_eq!(d, "");
-    }
+    assert_eq!(defaults, vec![None, Some("anon".into()), Some("0".into())]);
 }
 
 #[test]

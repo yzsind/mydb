@@ -35,6 +35,9 @@ Result:
 
 ## Notes
 
+- Date-only strings denote midnight. The difference between adjacent calendar
+  dates is 24 hours, rather than MySQL's truncated TIME-prefix interpretation.
+
 - See [temporal inputs and precision](README.md#temporal-inputs-and-precision) for SQL mode, input conversion, fractional seconds, and range diagnostics.
 
 ## Related Functions

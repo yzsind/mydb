@@ -721,6 +721,13 @@ pub(super) fn atomically_guard_statement_view(
     (view, guard)
 }
 
+fn attach_compensation_failure(primary: QueryError, cleanup: Result<(), QueryError>) -> QueryError {
+    match cleanup {
+        Ok(()) => primary,
+        Err(cleanup) => primary.with_followup_error(cleanup),
+    }
+}
+
 pub(super) fn finish_statement_txn<T>(
     db: &Arc<Database>,
     session: &mut SessionContext,
@@ -738,30 +745,35 @@ pub(super) fn finish_statement_txn<T>(
                         cleanup_temp_tables_after_commit(db, session);
                         Ok(value)
                     }
-                    Err(err) => {
+                    Err(mut err) => {
                         // Published commits cannot be rolled back. Storage
                         // quarantines failures of their durability barrier.
                         if let Some(id) = txn_id.filter(|id| db.is_txn_active(*id)) {
-                            db.rollback_txn(id)?;
-                            rollback_temp_journal_to(db, session, 0)?;
+                            err = attach_compensation_failure(err, db.rollback_txn(id));
+                            err = attach_compensation_failure(
+                                err,
+                                rollback_temp_journal_to(db, session, 0),
+                            );
                         }
                         Err(err)
                     }
                 }
             }
-            Err(err) => {
+            Err(mut err) => {
                 if let Some(txn_id) = txn_id.filter(|id| db.is_txn_active(*id)) {
-                    db.rollback_txn(txn_id)?;
+                    err = attach_compensation_failure(err, db.rollback_txn(txn_id));
                 }
-                rollback_temp_journal_to(db, session, 0)?;
+                err = attach_compensation_failure(err, rollback_temp_journal_to(db, session, 0));
                 Err(err)
             }
         };
-        session.set_current_txn(None);
-        session.clear_transaction_snapshot();
-        session.binlog_snapshot_status = None;
-        session.clear_active_transaction_isolation();
-        session.read_only_txn = session.sysvars.transaction_read_only;
+        if !txn_id.is_some_and(|id| db.is_txn_active(id)) {
+            session.set_current_txn(None);
+            session.clear_transaction_snapshot();
+            session.binlog_snapshot_status = None;
+            session.clear_active_transaction_isolation();
+            session.read_only_txn = session.sysvars.transaction_read_only;
+        }
         result
     } else {
         if session.xa_branch.as_ref().is_some_and(|branch| {
@@ -811,18 +823,25 @@ where
     let result = execute(db, session, txn);
     let result = match (result, savepoint) {
         (Err(err), Some(savepoint)) => {
-            let _ = rollback_temp_journal_to(db, session, temp_savepoint);
-            if is_lock_wait_pending(&err) {
-                let _ = db.rollback_to_statement_savepoint_preserving_wait(txn.txn_id, savepoint);
+            let err = attach_compensation_failure(
+                err,
+                rollback_temp_journal_to(db, session, temp_savepoint),
+            );
+            let rollback = if is_lock_wait_pending(&err) {
+                db.rollback_to_statement_savepoint_preserving_wait(txn.txn_id, savepoint)
             } else {
-                let _ = db.rollback_to_statement_savepoint(txn.txn_id, savepoint);
+                db.rollback_to_statement_savepoint(txn.txn_id, savepoint)
+            };
+            let mut err = attach_compensation_failure(err, rollback);
+            if let Err(stopped) = db.ensure_operational() {
+                err = err.with_followup_error(stopped);
             }
             Err(err)
         }
-        (Err(err), None) => {
-            let _ = rollback_temp_journal_to(db, session, temp_savepoint);
-            Err(err)
-        }
+        (Err(err), None) => Err(attach_compensation_failure(
+            err,
+            rollback_temp_journal_to(db, session, temp_savepoint),
+        )),
         (result, _) => result,
     };
     finish_statement_txn(db, session, result)
@@ -922,18 +941,25 @@ where
     let result = match (result, savepoint) {
         (Err(err), Some(watermark)) => {
             let savepoint = db.materialize_locking_read_savepoint(txn.txn_id, watermark)?;
-            let _ = rollback_temp_journal_to(db, session, temp_savepoint);
-            if is_lock_wait_pending(&err) {
-                let _ = db.rollback_to_statement_savepoint_preserving_wait(txn.txn_id, savepoint);
+            let err = attach_compensation_failure(
+                err,
+                rollback_temp_journal_to(db, session, temp_savepoint),
+            );
+            let rollback = if is_lock_wait_pending(&err) {
+                db.rollback_to_statement_savepoint_preserving_wait(txn.txn_id, savepoint)
             } else {
-                let _ = db.rollback_to_statement_savepoint(txn.txn_id, savepoint);
+                db.rollback_to_statement_savepoint(txn.txn_id, savepoint)
+            };
+            let mut err = attach_compensation_failure(err, rollback);
+            if let Err(stopped) = db.ensure_operational() {
+                err = err.with_followup_error(stopped);
             }
             Err(err)
         }
-        (Err(err), None) => {
-            let _ = rollback_temp_journal_to(db, session, temp_savepoint);
-            Err(err)
-        }
+        (Err(err), None) => Err(attach_compensation_failure(
+            err,
+            rollback_temp_journal_to(db, session, temp_savepoint),
+        )),
         (result, _) => result,
     };
     finish_statement_txn(db, session, result)
@@ -980,18 +1006,25 @@ where
     }
     let result = match (result, savepoint) {
         (Err(err), Some(savepoint)) => {
-            let _ = rollback_temp_journal_to(db, session, temp_savepoint);
-            if is_lock_wait_pending(&err) {
-                let _ = db.rollback_to_statement_savepoint_preserving_wait(txn.txn_id, savepoint);
+            let err = attach_compensation_failure(
+                err,
+                rollback_temp_journal_to(db, session, temp_savepoint),
+            );
+            let rollback = if is_lock_wait_pending(&err) {
+                db.rollback_to_statement_savepoint_preserving_wait(txn.txn_id, savepoint)
             } else {
-                let _ = db.rollback_to_statement_savepoint(txn.txn_id, savepoint);
+                db.rollback_to_statement_savepoint(txn.txn_id, savepoint)
+            };
+            let mut err = attach_compensation_failure(err, rollback);
+            if let Err(stopped) = db.ensure_operational() {
+                err = err.with_followup_error(stopped);
             }
             Err(err)
         }
-        (Err(err), None) => {
-            let _ = rollback_temp_journal_to(db, session, temp_savepoint);
-            Err(err)
-        }
+        (Err(err), None) => Err(attach_compensation_failure(
+            err,
+            rollback_temp_journal_to(db, session, temp_savepoint),
+        )),
         (result, _) => result,
     };
     let result = finish_statement_txn(db, session, result);

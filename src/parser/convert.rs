@@ -4920,10 +4920,11 @@ fn convert_expr_inner(expr: &SqlExpr) -> Result<Expr, ParseError> {
             if ident.quote_style.is_none()
                 && (ident.value.eq_ignore_ascii_case("MOD")
                     || ident.value.eq_ignore_ascii_case("BOTH")
+                    || ident.value.eq_ignore_ascii_case("AS")
                     || ident.value.eq_ignore_ascii_case("NOT"))
             {
                 return Err(parse_error_at_zero(
-                    "reserved identifiers MOD and BOTH must be quoted",
+                    "reserved SQL identifiers must be quoted",
                 ));
             }
             let value = ident.value.clone();
@@ -5398,9 +5399,12 @@ fn convert_expr_inner(expr: &SqlExpr) -> Result<Expr, ParseError> {
                         match clause {
                             FunctionArgumentClause::Separator(value) => {
                                 let value = convert_value(value, function.args.span())?;
-                                if !matches!(value, Expr::Literal(Literal::String(_))) {
+                                if !matches!(
+                                    value,
+                                    Expr::Literal(Literal::String(_) | Literal::HexBytes(_))
+                                ) {
                                     return Err(parse_error_at_zero(
-                                        "GROUP_CONCAT SEPARATOR must be a string literal",
+                                        "GROUP_CONCAT SEPARATOR must be a string or hex literal",
                                     ));
                                 }
                                 separator = Some(value);
@@ -5927,7 +5931,14 @@ fn convert_expr_inner(expr: &SqlExpr) -> Result<Expr, ParseError> {
             })?;
             let valid = match ts.data_type {
                 SqlDataType::Date => crate::storage::parse_date_to_days_bytes(s.as_bytes()).is_ok(),
-                SqlDataType::Time(..) => crate::storage::parse_time_to_micros(&s).is_ok(),
+                SqlDataType::Time(..) => {
+                    crate::storage::parse_time_to_micros(&s).is_ok()
+                        && crate::engine::expr::parse_time_components(&s).is_ok_and(
+                            |(_, h, m, sec, micros)| {
+                                h < 838 || (h == 838 && (m < 59 || sec < 59 || micros == 0))
+                            },
+                        )
+                }
                 SqlDataType::Datetime(..) | SqlDataType::Timestamp(..) => {
                     crate::storage::parse_datetime_to_micros(&s).is_ok()
                 }

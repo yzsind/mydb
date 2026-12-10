@@ -279,6 +279,18 @@ fn infer_column_type_checked<const SCHEMA: bool>(
         Expr::Unary {
             op: crate::parser::UnaryOp::Neg,
             expr,
+        } if matches!(expr.as_ref(), Expr::Literal(Literal::Int(i64::MIN)))
+            || matches!(expr.as_ref(),Expr::Unary {op:UnaryOp::Neg,expr}
+                if matches!(expr.as_ref(),Expr::Literal(Literal::UInt(v)) if *v==(i64::MAX as u64)+1)) =>
+        {
+            ColumnType::Decimal {
+                precision: 20,
+                scale: 0,
+            }
+        }
+        Expr::Unary {
+            op: crate::parser::UnaryOp::Neg,
+            expr,
         } => match recurse(expr) {
             ColumnType::Date | ColumnType::Time | ColumnType::DateTime | ColumnType::Timestamp => {
                 ColumnType::Double
@@ -398,6 +410,8 @@ where
         "IF" => Some(unify_branch_types(args, 1, &mut type_of)),
         // NULLIF(a,b): the result is always `a` (or NULL), so it takes a's type.
         "NULLIF" => Some(args.first().map(type_of).unwrap_or(ColumnType::VarString)),
+        "FROM_UNIXTIME" if args.len() == 2 => Some(ColumnType::VarString),
+        "__LIKE_DYNAMIC_ESCAPE" => Some(ColumnType::LongLong),
         // `@v := expr` yields the assigned value, so it has the value's type.
         "__SET_USER_VAR" => Some(args.get(1).map(type_of).unwrap_or(ColumnType::VarString)),
         "ABS" => Some(
