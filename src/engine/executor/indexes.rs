@@ -54,17 +54,27 @@ pub(super) fn index_access_covers_all_conjuncts_memo(
     selection: &Expr,
     key: &IndexKey,
 ) -> bool {
+    memoized_index_coverage(memo, || {
+        index_access_covers_all_conjuncts(table, index, selection, key)
+    })
+}
+
+/// The bounds and predicate must belong to the same immutable plan as the memo.
+pub(super) fn memoized_index_coverage(
+    memo: &std::sync::atomic::AtomicU64,
+    check: impl FnOnce() -> bool,
+) -> bool {
     use std::sync::atomic::Ordering;
     const VALID: u64 = 1 << 63;
     const COVERED: u64 = 1 << 62;
     let Some(signature) = crate::planner::index_residual::param_domain_signature() else {
-        return index_access_covers_all_conjuncts(table, index, selection, key);
+        return check();
     };
     let cached = memo.load(Ordering::Relaxed);
     if cached & VALID != 0 && cached & !(VALID | COVERED) == signature {
         return cached & COVERED != 0;
     }
-    let covered = index_access_covers_all_conjuncts(table, index, selection, key);
+    let covered = check();
     memo.store(
         VALID | if covered { COVERED } else { 0 } | signature,
         Ordering::Relaxed,

@@ -1752,6 +1752,73 @@ struct CachedSubqueryPlan {
     bindings: Vec<OuterBindingSpec>,
 }
 
+/// A statement-local parameterized LATERAL body. No outer values or results
+/// survive the enclosing join invocation, so catalog/statistics changes on
+/// the next statement cannot reuse stale state.
+pub(super) struct LateralPlan(Arc<CachedSubqueryPlan>);
+
+pub(super) fn compile_lateral_plan(
+    db: &Arc<Database>,
+    derived: &SubQuery,
+    sample: &PlanRow,
+) -> Option<LateralPlan> {
+    let SubQuery::Select(select) = derived else {
+        return None;
+    };
+    // Keep preflight-only sources and session-sensitive dispatch on their
+    // canonical path. The existing subquery builder performs further scope,
+    // locking, window, CTE and nested-subquery eligibility checks.
+    if select.from.len() != 1
+        || !select.joins.is_empty()
+        || select.from[0].has_table_function()
+        || select.from[0].sample.is_some()
+        || !select.from[0].partitions.is_empty()
+        || select.sql_calc_found_rows
+        || select.rls_security_context.is_some()
+        || select.rls_expression_settings.is_some()
+    {
+        return None;
+    }
+    let cached = try_build_cached_subquery_plan_inner(db, select, sample, true)?;
+    db.record_select_operator_compile();
+    Some(LateralPlan(cached))
+}
+
+pub(super) fn execute_lateral_plan(
+    db: &Arc<Database>,
+    txn: TxnView,
+    plan: &LateralPlan,
+    row: &PlanRow,
+) -> Result<QueryResponse, QueryError> {
+    let cached = &plan.0;
+    let (params, _) = collect_outer_params(&cached.bindings, row)?;
+    let internal_start = cached
+        .bindings
+        .iter()
+        .map(|b| b.param_index)
+        .min()
+        .unwrap_or(usize::MAX);
+    let auto_parameterized = crate::engine::params::auto_parameterized_active();
+    crate::engine::params::with_internal_param_start(internal_start, || {
+        crate::engine::params::with_params_slice_and_provenance(&params, auto_parameterized, || {
+            // Exhaust streams before restoring the binding scope. Every rescan
+            // receives the exact transaction view of the enclosing statement.
+            // This is an internal consumer, independent of whether the outer
+            // protocol route accepts shared metadata. Materialization below
+            // owns the columns before returning to that caller.
+            crate::engine::api::with_shared_result_metadata(|| {
+                super::plan::execute_compiled_select(
+                    db,
+                    txn,
+                    &cached.parametric_stmt,
+                    &cached.compiled,
+                )?
+                .materialize()
+            })
+        })
+    })
+}
+
 #[derive(Clone)]
 struct OuterBindingSpec {
     param_index: usize,
@@ -5445,6 +5512,15 @@ fn try_build_cached_subquery_plan(
     subquery: &Select,
     outer_row: &PlanRow,
 ) -> Option<Arc<CachedSubqueryPlan>> {
+    try_build_cached_subquery_plan_inner(db, subquery, outer_row, false)
+}
+
+fn try_build_cached_subquery_plan_inner(
+    db: &Arc<Database>,
+    subquery: &Select,
+    outer_row: &PlanRow,
+    lateral: bool,
+) -> Option<Arc<CachedSubqueryPlan>> {
     if super::super::temporal::select_has_system_time(subquery) {
         return None;
     }
@@ -5547,6 +5623,33 @@ fn try_build_cached_subquery_plan(
         // No outer references — caching still pays off (avoids replanning
         // per outer row that hits us). Continue.
     }
+    // The first reusable LATERAL route admits declared integer columns only.
+    // Their index comparison domain is invariant even when the first value is
+    // NULL. Other domains retain the typed per-row oracle until their costing
+    // and deferred bounds can prove that same invariant (e.g. DST folds and
+    // lossy floating-point comparisons must not freeze a first-row decision).
+    if lateral
+        && bindings.iter().any(|binding| {
+            let OuterBindingSource::Column { qualifier, column } = &binding.source else {
+                return true;
+            };
+            let Ok(field) = resolve_plan_field(outer_row, qualifier.as_deref(), column) else {
+                return true;
+            };
+            !matches!(
+                field.column_type,
+                ColumnType::Tiny
+                    | ColumnType::Short
+                    | ColumnType::MediumInt
+                    | ColumnType::Long
+                    | ColumnType::LongLong
+            ) || field.source.flags
+                & (crate::mysql::protocol::ENUM_FLAG | crate::mysql::protocol::SET_FLAG)
+                != 0
+        })
+    {
+        return None;
+    }
     let mut restore_remainders = HashMap::new();
     for binding in bindings
         .iter_mut()
@@ -5608,21 +5711,111 @@ fn try_build_cached_subquery_plan(
         );
     }
     bind_outer_placeholder_collations(&mut sub, &bindings, outer_row);
+    if lateral && !lower_lateral_integer_bounds(db, &mut sub, active_param_count) {
+        return None;
+    }
     super::prepare_select_for_planning(db, &mut sub).ok()?;
-    let planned = crate::planner::plan_select(db, &sub).ok()?;
-    let physical = Arc::new(planned.physical);
-    let compiled = Arc::new(crate::engine::cache::CompiledSelectPlan::new(
-        Arc::new(sub.clone()),
-        physical,
-        smallvec::SmallVec::new(),
-        smallvec::SmallVec::new(),
-        0,
-    ));
+    let physical = Arc::new(if lateral {
+        let (params, _) = collect_outer_params(&bindings, outer_row).ok()?;
+        crate::planner::with_planning_params(&params, || {
+            crate::planner::plan_prepared_physical_select(db, &sub)
+        })
+        .ok()?
+    } else {
+        crate::planner::plan_select(db, &sub).ok()?.physical
+    });
+    let compile = || {
+        crate::engine::cache::CompiledSelectPlan::new(
+            Arc::new(sub.clone()),
+            physical,
+            smallvec::SmallVec::new(),
+            smallvec::SmallVec::new(),
+            0,
+        )
+    };
+    let compiled = Arc::new(if lateral {
+        let (params, _) = collect_outer_params(&bindings, outer_row).ok()?;
+        let auto_parameterized = crate::engine::params::auto_parameterized_active();
+        crate::engine::params::with_internal_param_start(active_param_count, || {
+            crate::engine::params::with_params_slice_and_provenance(
+                &params,
+                auto_parameterized,
+                compile,
+            )
+        })
+    } else {
+        compile()
+    });
     Some(Arc::new(CachedSubqueryPlan {
         parametric_stmt: Arc::new(sub),
         compiled,
         bindings,
     }))
+}
+
+/// Remove the type wrapper only where both operands have the same declared
+/// integer domain. A plain placeholder then uses the planner's existing deferred
+/// key representation. Keep every projection wrapper and reject other correlated
+/// predicate shapes rather than letting constant extraction capture a first row.
+fn lower_lateral_integer_bounds(db: &Database, select: &mut Select, internal_start: usize) -> bool {
+    let Some(predicate) = select.selection.as_mut() else {
+        return true;
+    };
+    let Some(table) = select.table.as_deref().and_then(|name| db.table(name).ok()) else {
+        return false;
+    };
+    fn lower(column: &Expr, value: &mut Expr, table: &TableSchema, internal_start: usize) {
+        let Some(slot) = expr_column_index(column, table) else {
+            return;
+        };
+        let Expr::Function { name, args, .. } = value else {
+            return;
+        };
+        if !name.eq_ignore_ascii_case("__TYPED_CONST") {
+            return;
+        }
+        let Some(domain) = crate::engine::expr_type::typed_constant_descriptor(args) else {
+            return;
+        };
+        let Some(Expr::Placeholder(index)) = args.first() else {
+            return;
+        };
+        if *index < internal_start {
+            return;
+        }
+        let column = &table.columns[slot];
+        let target = crate::engine::expr_type::ExprType::from_data_type(
+            &column.data_type,
+            column.unsigned,
+            column.nullable,
+            None,
+            None,
+        );
+        if matches!(
+            domain.kind,
+            crate::engine::expr_type::ExprTypeKind::Integer { .. }
+        ) && domain.kind == target.kind
+        {
+            *value = Expr::Placeholder(*index);
+        }
+    }
+    crate::parser::visit::rewrite_value_expr(predicate, |expr| {
+        if let Expr::Binary { left, op, right } = expr {
+            if matches!(
+                op,
+                BinaryOp::Eq | BinaryOp::Gt | BinaryOp::GtEq | BinaryOp::Lt | BinaryOp::LtEq
+            ) {
+                lower(left, right, &table, internal_start);
+                lower(right, left, &table, internal_start);
+            }
+        }
+        true
+    });
+    !crate::parser::visit::any_expr(predicate, |expr| {
+        matches!(expr, Expr::Function { name, args, .. }
+            if name.eq_ignore_ascii_case("__TYPED_CONST") &&
+            matches!(args.first(), Some(Expr::Placeholder(index)) if *index >= internal_start))
+    })
 }
 
 /// A lifted outer string column keeps its collation, exactly like the
@@ -7537,5 +7730,74 @@ mod compiled_plan_expr_tests {
             ORDER_BY_KEY_ROWS_PREPARED.load(std::sync::atomic::Ordering::Relaxed),
             rows.len() as u64
         );
+    }
+}
+
+#[cfg(test)]
+mod lateral_rescan_tests {
+    use super::*;
+
+    #[test]
+    fn lateral_ordered_json_rescans_reuse_integer_predicate_across_display_widths() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let engine = StorageQueryEngine::open_with_storage_config_without_background_workers(
+            dir.path(),
+            crate::engine::executor::tests::memory_test_storage_config(),
+        )
+        .unwrap();
+        engine.execute("CREATE TABLE history(id INT PRIMARY KEY,k INT,kind VARCHAR(12),ts INT,payload JSON,KEY latest(k,kind,ts,id))").unwrap();
+        engine.execute("INSERT INTO history SELECT n,n,'status',1,JSON_OBJECT('v',n) FROM generate_series(1,100) g(n)").unwrap();
+        let crate::parser::Statement::Select(select) = crate::parser::parse_statement(
+            "SELECT JSON_EXTRACT(h.payload,'$.v') v FROM history h FORCE INDEX(latest) WHERE h.k=s.id AND h.kind='status' ORDER BY h.ts DESC,h.id DESC LIMIT 1").unwrap() else { unreachable!() };
+        let body = SubQuery::Select(Box::new(select));
+        let row = |key| {
+            PlanRow::from_fields(vec![PlanField::new(
+                "sources",
+                Some("s".into()),
+                "id",
+                ColumnType::Long,
+                Value::Int(key),
+            )])
+        };
+        let db = engine.db_for_tests();
+        let plan = compile_lateral_plan(db, &body, &row(1)).expect("parameterized body");
+        let recipe = plan
+            .0
+            .compiled
+            .compact_range
+            .as_ref()
+            .unwrap_or_else(|| panic!("ordered index recipe: {:?}", plan.0.compiled.physical));
+        let txn = db.begin_read_only_txn().unwrap();
+        for key in [1, 9, 10, 99, 100, 2] {
+            let (params, _) = collect_outer_params(&plan.0.bindings, &row(key)).unwrap();
+            let result = crate::engine::params::with_internal_param_start(0, || {
+                crate::engine::params::with_params_slice(&params, || {
+                    super::super::simple::execute_compact_range_recipe(
+                        db,
+                        txn,
+                        &plan.0.parametric_stmt,
+                        &plan.0.compiled.physical,
+                        recipe,
+                    )
+                })
+            })
+            .unwrap()
+            .unwrap_or_else(|| {
+                panic!(
+                    "rescan {key} rebuilt its pipeline: {:?}",
+                    plan.0.compiled.physical
+                )
+            });
+            let QueryResponse::ResultSet(result) = result.materialize().unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(
+                result.rows,
+                vec![vec![Value::Json(
+                    crate::engine::json::parse_text_opt(&key.to_string()).unwrap()
+                )]]
+            );
+        }
+        db.commit_txn(txn.txn_id).unwrap();
     }
 }

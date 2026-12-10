@@ -2389,12 +2389,23 @@ pub(super) fn simple_scan_source(
     txn: TxnView,
     plan: &PhysicalPlan,
 ) -> Result<Option<(PlanTable, Option<Vec<RowId>>, Option<Expr>)>, QueryError> {
+    simple_scan_source_with_coverage(db, txn, plan, None)
+}
+
+fn simple_scan_source_with_coverage(
+    db: &Arc<Database>,
+    txn: TxnView,
+    plan: &PhysicalPlan,
+    coverage: Option<&AtomicU64>,
+) -> Result<Option<(PlanTable, Option<Vec<RowId>>, Option<Expr>)>, QueryError> {
     match plan {
         PhysicalPlan::Limit { input, .. }
         | PhysicalPlan::Projection { input, .. }
         | PhysicalPlan::Sort { input, .. }
         | PhysicalPlan::StreamingDistinct { input, .. }
-        | PhysicalPlan::HashAggregate { input, .. } => simple_scan_source(db, txn, input),
+        | PhysicalPlan::HashAggregate { input, .. } => {
+            simple_scan_source_with_coverage(db, txn, input, coverage)
+        }
         PhysicalPlan::ParallelHashAggregate {
             input,
             group_by,
@@ -2406,7 +2417,7 @@ pub(super) fn simple_scan_source(
                 crate::engine::executor::vec::DEFAULT_BATCH_ROWS,
             )? =>
         {
-            simple_scan_source(db, txn, input)
+            simple_scan_source_with_coverage(db, txn, input, coverage)
         }
         PhysicalPlan::SeqScan { table, filter, .. } => {
             if crate::storage::rowid::query_column_index(&table.schema).is_some() {
@@ -2516,11 +2527,20 @@ pub(super) fn simple_scan_source(
                 {
                     return Some(expr.clone());
                 }
-                let access = EngineIndexAccess::Range {
-                    low: low.clone(),
-                    high: high.clone(),
+                let check = || {
+                    crate::planner::index_residual::all_covered(
+                        expr,
+                        &table.schema,
+                        index,
+                        low.as_ref(),
+                        high.as_ref(),
+                    )
                 };
-                index_access_residual_filter(&table.schema, index, &access, expr)
+                let covered = match coverage {
+                    Some(memo) => memoized_index_coverage(memo, check),
+                    None => check(),
+                };
+                (!covered).then(|| expr.clone())
             });
             Ok(Some((table.clone(), Some(ids), residual_filter)))
         }
@@ -3173,6 +3193,7 @@ pub(crate) struct CompactRangeRecipe {
     order_by: Vec<OrderBy>,
     distinct: bool,
     filter: Option<Expr>,
+    range_coverage: AtomicU64,
     columns: Arc<[Column]>,
     without_filter: CompactRangeInput,
     with_filter: Option<CompactRangeInput>,
@@ -3240,7 +3261,10 @@ struct CompactRangeInput {
     columns: Vec<usize>,
     schema: Option<TableSchema>,
     predicate: Option<Arc<crate::engine::expr_program::ExprProgram>>,
+    projection_program: Option<TableProjectionProgram>,
+    projection_has_parameters: bool,
     integer_param_cmp: Option<(usize, BinaryOp, usize)>,
+    integer_predicate_params: Option<Vec<(usize, bool)>>,
     parameter_types: u64,
     decode: Arc<(
         RowDecodePlan,
@@ -3305,20 +3329,67 @@ pub(crate) fn compile_compact_range_recipe(
         filter: Option<&Expr>,
         ordered_limit: bool,
     ) -> Option<CompactRangeInput> {
-        let projection = stmt
+        // Name/scope validation has already run on the semantic SELECT. The
+        // compact projected schema has one source and no SQL alias, so lower
+        // its resolved column references before compiling reusable programs.
+        let local_expr = |expr: &Expr| {
+            let mut expr = expr.clone();
+            crate::parser::visit::rewrite_value_expr(&mut expr, |node| {
+                if let Expr::CompoundIdentifier(parts) = node {
+                    if let Some(name) = parts.last().filter(|name| table.column_index(name).is_ok())
+                    {
+                        *node = Expr::Identifier(name.clone());
+                    }
+                }
+                true
+            });
+            expr
+        };
+        let local_projection: Vec<_> = stmt
+            .projection
+            .iter()
+            .map(|item| match item {
+                SelectItem::Expr { expr, alias } => SelectItem::Expr {
+                    expr: local_expr(expr),
+                    alias: alias.clone(),
+                },
+                item => item.clone(),
+            })
+            .collect();
+        let local_filter = filter.map(local_expr);
+        let direct_projection = stmt
             .projection
             .iter()
             .map(|item| match item {
                 SelectItem::Expr { expr, .. } => expr_column_index(expr, table),
                 _ => None,
             })
-            .collect::<Option<Vec<_>>>()?;
+            .collect::<Option<Vec<_>>>();
+        // Ordered LIMIT consumes only a small window. Compile scalar output
+        // expressions once instead of rebuilding a complete batch graph on
+        // every parameterized rescan. General sorting/distinct keeps its
+        // established direct-column recipe.
+        let expression_projection = direct_projection.is_none();
+        if expression_projection && (!ordered_limit || stmt.projection.iter().any(|item| {
+            matches!(item, SelectItem::Expr { expr, .. } if !planner::expr_is_deterministic(expr))
+        })) {
+            return None;
+        }
+        let projection = direct_projection.unwrap_or_default();
         let order_by: &[OrderBy] = if ordered_limit { &[] } else { &stmt.order_by };
         let order = order_by
             .iter()
             .map(|item| expr_column_index(&item.expr, table))
             .collect::<Option<Vec<_>>>()?;
         let mut columns = projection.clone();
+        if expression_projection {
+            let program = TableProjectionProgram::compile_once(&local_projection, table);
+            let mut referenced = std::collections::HashSet::new();
+            if !program.try_collect_referenced_columns(table, &mut referenced) {
+                return None;
+            }
+            columns.extend(referenced);
+        }
         columns.extend(&order);
         if let Some(filter) = filter {
             let unresolved = crate::parser::visit::any_expr(filter, |expr| {
@@ -3356,15 +3427,26 @@ pub(crate) fn compile_compact_range_recipe(
                 swaps.push((out, at));
             }
         }
-        let schema = filter.map(|_| super::plan::projected_schema_view(table, &columns));
-        let predicate = filter.zip(schema.as_ref()).and_then(|(filter, schema)| {
-            crate::engine::expr_program::ExprCompiler::compile_strict(
-                filter,
-                &crate::engine::expr_program::InputSchema::from_table(schema),
-            )
-            .ok()
-            .map(Arc::new)
+        let schema = (filter.is_some() || expression_projection)
+            .then(|| super::plan::projected_schema_view(table, &columns));
+        let projection_program = expression_projection.then(|| {
+            TableProjectionProgram::compile_once(&local_projection, schema.as_ref().unwrap())
         });
+        let projection_has_parameters = expression_projection
+            && stmt.projection.iter().any(
+                |item| matches!(item, SelectItem::Expr { expr, .. } if crate::parser::visit::any_expr(expr, |node| matches!(node, Expr::Placeholder(_)))),
+            );
+        let predicate = local_filter
+            .as_ref()
+            .zip(schema.as_ref())
+            .and_then(|(filter, schema)| {
+                crate::engine::expr_program::ExprCompiler::compile_strict(
+                    filter,
+                    &crate::engine::expr_program::InputSchema::from_table(schema),
+                )
+                .ok()
+                .map(Arc::new)
+            });
         let integer_param_cmp = predicate
             .as_ref()
             .filter(|_| ordered_limit)
@@ -3375,10 +3457,17 @@ pub(crate) fn compile_compact_range_recipe(
                     .is_integer()
                     .then_some((slot, op, param))
             });
+        let integer_predicate_params = filter.and_then(|filter| {
+            let mut params = Vec::new();
+            stable_integer_predicate_params(filter, table, &mut params).then_some(params)
+        });
         Some(CompactRangeInput {
             schema,
             predicate,
+            projection_program,
+            projection_has_parameters,
             integer_param_cmp,
+            integer_predicate_params,
             parameter_types: crate::engine::expr_type::current_parameter_type_fingerprint(),
             decode: RowDecodePlan::try_compile_cached(&columns, &table.row_codec)?,
             projected: ProjectedReadPlan::new(&columns, table),
@@ -3431,6 +3520,9 @@ pub(crate) fn compile_compact_range_recipe(
             .saturating_add(input.columns.capacity() * std::mem::size_of::<usize>())
             .saturating_add(input.order_slots.capacity() * std::mem::size_of::<usize>())
             .saturating_add(input.swaps.capacity() * std::mem::size_of::<(usize, usize)>())
+            .saturating_add(input.integer_predicate_params.as_ref().map_or(0, |params| {
+                params.capacity() * std::mem::size_of::<(usize, bool)>()
+            }))
             .saturating_add(
                 input.sort_fields.len()
                     * std::mem::size_of::<crate::engine::executor::sort::SortField>(),
@@ -3461,6 +3553,7 @@ pub(crate) fn compile_compact_range_recipe(
         order_by: stmt.order_by.clone(),
         distinct: stmt.distinct,
         filter: filter.cloned(),
+        range_coverage: AtomicU64::new(0),
         columns,
         without_filter,
         with_filter,
@@ -3489,14 +3582,55 @@ fn ordered_range_limit_input(plan: &PhysicalPlan) -> Option<&PhysicalPlan> {
             index,
             covering: false,
             ..
-        } if (index.unique || index.primary)
-            && index.included_columns.is_empty()
-            && !table.schema.is_partitioned() =>
-        {
-            Some(input)
-        }
+        } if index.included_columns.is_empty() && !table.schema.is_partitioned() => Some(input),
         _ => None,
     }
+}
+
+// Display width changes (9 -> 10) cannot change an exact integer predicate.
+// Admit only direct column/parameter comparisons and boolean combinations;
+// arithmetic, casts and all other parameter uses retain the full descriptor
+// fingerprint because their precision or conversion can depend on that width.
+fn stable_integer_predicate_params(
+    expr: &Expr,
+    table: &TableSchema,
+    params: &mut Vec<(usize, bool)>,
+) -> bool {
+    if !crate::parser::visit::any_expr(expr, |node| matches!(node, Expr::Placeholder(_))) {
+        return true;
+    }
+    let Expr::Binary { left, op, right } = expr else {
+        return false;
+    };
+    if matches!(op, BinaryOp::And | BinaryOp::Or) {
+        return stable_integer_predicate_params(left, table, params)
+            && stable_integer_predicate_params(right, table, params);
+    }
+    if !matches!(
+        op,
+        BinaryOp::Eq | BinaryOp::Gt | BinaryOp::GtEq | BinaryOp::Lt | BinaryOp::LtEq
+    ) {
+        return false;
+    }
+    let (column, index) = match (left.as_ref(), right.as_ref()) {
+        (column, Expr::Placeholder(index)) | (Expr::Placeholder(index), column) => (column, *index),
+        _ => return false,
+    };
+    let Some(column) = expr_column_index(column, table).map(|slot| &table.columns[slot]) else {
+        return false;
+    };
+    if !column.data_type.is_integer() {
+        return false;
+    }
+    let unsigned = column.unsigned;
+    if !matches!(
+        (unsigned, crate::engine::params::current_param(index)),
+        (false, Some(Value::Int(_))) | (true, Some(Value::UInt(_)))
+    ) {
+        return false;
+    }
+    params.push((index, unsigned));
+    true
 }
 
 fn integer_range_operand(value: &Value) -> Option<i128> {
@@ -3562,7 +3696,20 @@ fn execute_compact_ordered_limit(
             let value = crate::engine::params::current_param(param)?;
             Some((slot, op, integer_range_operand(&value)?))
         });
+        let stable_integer_bindings =
+            input
+                .integer_predicate_params
+                .as_ref()
+                .is_some_and(|params| {
+                    params.iter().all(|&(index, unsigned)| {
+                        matches!(
+                            (unsigned, crate::engine::params::current_param(index)),
+                            (false, Some(Value::Int(_))) | (true, Some(Value::UInt(_)))
+                        )
+                    })
+                });
         if (integer_bound.is_none()
+            && !stable_integer_bindings
             && input.parameter_types
                 != crate::engine::expr_type::current_parameter_type_fingerprint())
             || !crate::planner::index_residual::all_covered(
@@ -3579,6 +3726,11 @@ fn execute_compact_ordered_limit(
     } else {
         (&recipe.without_filter, None)
     };
+    if input.projection_has_parameters
+        && input.parameter_types != crate::engine::expr_type::current_parameter_type_fingerprint()
+    {
+        return Ok(None);
+    }
     db.check_index_read_view(&table.schema, index, txn)?;
     let mut cursor = super::plan::AnyRangeCursor::open(
         db,
@@ -3659,7 +3811,9 @@ pub(crate) fn execute_compact_range_recipe(
     if recipe.ordered_limit {
         return execute_compact_ordered_limit(db, txn, stmt, plan, recipe);
     }
-    let Some(source) = simple_scan_source(db, txn, plan)? else {
+    let Some(source) =
+        simple_scan_source_with_coverage(db, txn, plan, Some(&recipe.range_coverage))?
+    else {
         return Ok(None);
     };
     let input = match &source.2 {
@@ -3674,10 +3828,29 @@ pub(crate) fn execute_compact_range_recipe(
     // Expression programs retain placeholders and bind them at execution.
     // Type-dependent coercion still gets a fresh program when a handle changes
     // its parameter domains, rather than reusing the initial typed binding.
+    // The caller already proves this range fits one batch. Keep the program
+    // for that whole batch instead of recompiling after an arbitrary row cap.
     let reusable_filter = input.predicate.as_ref().filter(|_| {
-        source.1.as_ref().is_some_and(|ids| ids.len() <= 16)
-            && input.parameter_types
-                == crate::engine::expr_type::current_parameter_type_fingerprint()
+        input.parameter_types == crate::engine::expr_type::current_parameter_type_fingerprint()
+    });
+    // Bind exact integer bounds once per execution. Larger ranges must not
+    // recompile a parameter-independent program or resolve the same bounds
+    // for every row. Other domains retain the expression coercion oracle.
+    let integer_between = reusable_filter.and_then(|program| {
+        let (slot, negated) = program.as_column_between_shape()?;
+        if !source.0.schema.columns[input.columns[slot]]
+            .data_type
+            .is_integer()
+        {
+            return None;
+        }
+        let (low, high) = program.column_between_bounds()?;
+        Some((
+            slot,
+            negated,
+            integer_range_operand(&low)?,
+            integer_range_operand(&high)?,
+        ))
     });
     let filter = match (&source.2, &input.schema) {
         (Some(_), Some(_)) if reusable_filter.is_some() => None,
@@ -3706,7 +3879,13 @@ pub(crate) fn execute_compact_range_recipe(
     let mut rows = Vec::with_capacity(pairs.len());
     let mut scratch = crate::engine::expr_program::EvalScratch::default();
     for (_, values) in pairs {
-        let accepted = if let Some(program) = reusable_filter {
+        let integer_result = integer_between.and_then(|(slot, negated, low, high)| {
+            integer_range_operand(&values[slot])
+                .map(|value| (value >= low && value <= high) != negated)
+        });
+        let accepted = if let Some(accepted) = integer_result {
+            accepted
+        } else if let Some(program) = reusable_filter {
             eval_compact_range_predicate(program, &values, &mut scratch)?
         } else {
             filter
@@ -3765,21 +3944,33 @@ fn compact_range_result(
     input: &CompactRangeInput,
     mut rows: Vec<Vec<Value>>,
 ) -> Result<QueryResponse, QueryError> {
-    for row in &mut rows {
-        for &(a, b) in &input.swaps {
-            row.swap(a, b);
+    if let Some(program) = &input.projection_program {
+        let schema = input
+            .schema
+            .as_ref()
+            .expect("expression projection has a schema");
+        rows = rows
+            .into_iter()
+            .map(|row| program.project_row_owned(schema, row))
+            .collect::<Result<_, _>>()?;
+    } else {
+        for row in &mut rows {
+            for &(a, b) in &input.swaps {
+                row.swap(a, b);
+            }
+            row.truncate(input.output_len);
         }
-        row.truncate(input.output_len);
     }
     // A shared physical artifact can retain a differently-cased table alias.
     // Column labels were checked above; refresh only source presentation when
     // the current statement's alias differs from the retained wire metadata.
+    // Computed columns have no source table and need no alias refresh.
     let table_alias = stmt.from.first().and_then(|from| from.alias.as_deref());
     let wire_table = table_alias.unwrap_or(&table.name);
     let columns = if recipe
         .columns
         .iter()
-        .all(|column| column.source.table == wire_table)
+        .all(|column| column.source.table.is_empty() || column.source.table == wire_table)
     {
         Arc::clone(&recipe.columns)
     } else {

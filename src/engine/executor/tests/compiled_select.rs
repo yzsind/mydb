@@ -246,6 +246,143 @@ fn legacy(
 }
 
 #[test]
+fn prepared_compact_ranges_rebind_bounds_across_domains_and_pending_writes() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE range_bindings(id BIGINT PRIMARY KEY, n BIGINT NULL, c VARCHAR(20), UNIQUE KEY n_index(n))")
+        .unwrap();
+    let values = (-160..160)
+        .map(|id| {
+            format!(
+                "({id},{},'value{}')",
+                if id % 7 == 0 {
+                    "NULL".into()
+                } else {
+                    id.to_string()
+                },
+                id % 13
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    engine
+        .execute(&format!("INSERT INTO range_bindings VALUES {values}"))
+        .unwrap();
+    engine.execute("ANALYZE TABLE range_bindings").unwrap();
+    let mut writer = SessionContext::default();
+    engine.execute_with_session(&mut writer, "BEGIN").unwrap();
+    engine
+        .execute_with_session(
+            &mut writer,
+            "UPDATE range_bindings SET id=500,n=999 WHERE id=50",
+        )
+        .unwrap();
+    engine
+        .execute_with_session(&mut writer, "UPDATE range_bindings SET n=200 WHERE id=7")
+        .unwrap();
+    let mut reader = SessionContext::default();
+    for sql in [
+        "SELECT id,c FROM range_bindings FORCE INDEX(PRIMARY) WHERE id BETWEEN ? AND ?",
+        "SELECT c FROM range_bindings FORCE INDEX(PRIMARY) WHERE id BETWEEN ? AND ? ORDER BY c",
+        "SELECT DISTINCT c FROM range_bindings FORCE INDEX(PRIMARY) WHERE id BETWEEN ? AND ? ORDER BY c",
+        "SELECT id,n FROM range_bindings FORCE INDEX(PRIMARY) WHERE id BETWEEN ? AND ? AND n NOT BETWEEN -20 AND 20 ORDER BY id",
+        "SELECT id,c FROM range_bindings FORCE INDEX(n_index) WHERE n BETWEEN ? AND ? ORDER BY id",
+    ] {
+        let parsed = engine.prepare_cached(&mut reader, sql, 2).unwrap();
+        let mut state = PreparedSelectMemoState::default();
+        let mut used_compact = false;
+        for params in [
+            [Value::Int(-100), Value::Int(100)],
+            [Value::Int(-100), Value::Int(300)],
+            [Value::Int(-120), Value::Int(-30)],
+            [Value::Int(90), Value::Int(-90)],
+            [Value::UInt(0), Value::UInt(u64::MAX)],
+            [Value::String("-70".into()), Value::String("70".into())],
+            [Value::Float(-60.5), Value::Float(60.5)],
+            [Value::Null, Value::Int(100)],
+            [Value::Int(-100), Value::Null],
+            [Value::Int(i64::MIN), Value::Int(i64::MAX)],
+            [Value::Int(-100), Value::Int(100)],
+        ] {
+            let response = crate::engine::api::with_shared_result_metadata(|| compiled(&engine, &mut reader, &mut state, &parsed, sql, &params)).unwrap().unwrap();
+            used_compact |= matches!(response, QueryResponse::SharedResultSet(_));
+            let actual = rows_of(response);
+            let expected = rows_of(legacy(&engine, &mut reader, &parsed, sql, &params).unwrap());
+            assert_eq!(actual, expected, "{sql}, {params:?}");
+        }
+        assert!(used_compact, "the protocol's compact range route must run: {sql}");
+    }
+    engine
+        .execute_with_session(&mut writer, "ROLLBACK")
+        .unwrap();
+    assert_eq!(
+        rows_of(
+            engine
+                .execute("SELECT id,n FROM range_bindings WHERE id=50")
+                .unwrap()
+        ),
+        vec![vec![Value::Int(50), Value::Int(50)]]
+    );
+}
+
+#[test]
+fn prepared_compact_unsigned_ranges_keep_full_width_integer_bounds() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE unsigned_ranges(id BIGINT UNSIGNED PRIMARY KEY, payload INT NULL)")
+        .unwrap();
+    let values = (u64::MAX - 127..=u64::MAX)
+        .map(|id| format!("({id},42)"))
+        .collect::<Vec<_>>()
+        .join(",");
+    engine
+        .execute(&format!(
+            "INSERT INTO unsigned_ranges VALUES (0,NULL),{values}"
+        ))
+        .unwrap();
+    let mut writer = SessionContext::default();
+    engine.execute_with_session(&mut writer, "BEGIN").unwrap();
+    engine
+        .execute_with_session(
+            &mut writer,
+            "UPDATE unsigned_ranges SET id=1 WHERE id=18446744073709551615",
+        )
+        .unwrap();
+    let sql =
+        "SELECT id,payload FROM unsigned_ranges FORCE INDEX(PRIMARY) WHERE id BETWEEN ? AND ? ORDER BY id";
+    let mut reader = SessionContext::default();
+    let parsed = engine.prepare_cached(&mut reader, sql, 2).unwrap();
+    let mut state = PreparedSelectMemoState::default();
+    let mut used_compact = false;
+    for params in [
+        [Value::UInt(u64::MAX - 127), Value::UInt(u64::MAX)],
+        [Value::Int(i64::MIN), Value::UInt(u64::MAX)],
+        [Value::UInt(u64::MAX - 99), Value::UInt(u64::MAX - 1)],
+        [Value::UInt(u64::MAX), Value::UInt(0)],
+        [Value::Null, Value::UInt(u64::MAX)],
+    ] {
+        let response = crate::engine::api::with_shared_result_metadata(|| {
+            compiled(&engine, &mut reader, &mut state, &parsed, sql, &params)
+        })
+        .unwrap()
+        .unwrap();
+        used_compact |= matches!(response, QueryResponse::SharedResultSet(_));
+        let actual = rows_of(response);
+        let expected = rows_of(legacy(&engine, &mut reader, &parsed, sql, &params).unwrap());
+        assert_eq!(actual, expected, "{params:?}");
+    }
+    assert!(
+        used_compact,
+        "the protocol's compact unsigned range route must run"
+    );
+    engine
+        .execute_with_session(&mut writer, "ROLLBACK")
+        .unwrap();
+}
+
+#[test]
 fn prepared_zone_map_costing_keeps_runtime_parameters_after_recompile() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());

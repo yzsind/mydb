@@ -9356,8 +9356,18 @@ impl IndexFile {
             entry_idx = pulled.next_entry_idx;
             positioned = pulled.positioned;
             last_row_id = pulled.last_row_id;
-            for row_id in pulled.rows {
-                push_row_id(&mut rows, &mut seen, row_id);
+            if seen.is_none() {
+                // The first leaf already owns the result buffer. Take it
+                // directly and append subsequent runs in index order.
+                if rows.is_empty() {
+                    rows = pulled.rows;
+                } else {
+                    rows.extend(pulled.rows);
+                }
+            } else {
+                for row_id in pulled.rows {
+                    push_row_id(&mut rows, &mut seen, row_id);
+                }
             }
             if pulled.terminal {
                 return Ok(rows);

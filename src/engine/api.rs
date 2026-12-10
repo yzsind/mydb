@@ -2253,6 +2253,22 @@ pub trait QueryEngine: Send + Sync + 'static {
         None
     }
 
+    /// Try a ready SELECT on the caller's thread with an immediate CPU grant.
+    /// A miss leaves admission to the ordinary protocol path. A handled
+    /// attempt returns its permit for response handling or a pre-execution
+    /// retry under the same admission.
+    fn try_execute_prepared_select_inline(
+        &self,
+        _session: &mut SessionContext,
+        _memo: &mut Arc<PreparedSelectMemo>,
+        _parsed: &Arc<Statement>,
+        _sql: &str,
+        _params: &[Value],
+        _permit: &mut Option<crate::util::workload::Permit>,
+    ) -> Option<Result<QueryResponse, QueryError>> {
+        None
+    }
+
     /// Compile-once / late-bind fast path for prepared INSERT / UPDATE /
     /// DELETE. Same shape as [`Self::execute_prepared_select`]: the first
     /// eligible execute compiles a reusable `PreparedDmlPlan` and stores
