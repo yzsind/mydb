@@ -327,20 +327,20 @@ fn dense_group_worker_count(
     workers
 }
 
-fn run_parallel_hash_agg_workers<PrepareBatch>(
+fn run_parallel_hash_agg_workers(
     stream: &mut dyn BatchOperator,
     initial: Vec<Batch>,
     group_columns: &[usize],
     aggs: &[AggregateSpec],
     worker_count: usize,
     spill_context: Option<&ParallelSpillContext>,
-    prepare_batch: PrepareBatch,
+    prepare_batch: Arc<
+        dyn Fn(Batch, &mut dyn FnMut(Batch) -> Result<(), QueryError>) -> Result<(), QueryError>
+            + Send
+            + Sync,
+    >,
     messages: ParallelWorkerMessages,
-) -> Result<Vec<HashAggSink>, QueryError>
-where
-    PrepareBatch:
-        Fn(Batch, &mut dyn FnMut(Batch) -> Result<(), QueryError>) -> Result<(), QueryError> + Sync,
-{
+) -> Result<Vec<HashAggSink>, QueryError> {
     debug_assert!(worker_count > 1);
     debug_assert!(!initial.is_empty());
     let worker_count = dense_group_worker_count(
@@ -367,25 +367,26 @@ where
     let vector_mode = crate::engine::executor::vec::config::effective_mode();
     let spill_context = spill_context.cloned();
 
-    crate::util::thread_spawn::scope(|scope| -> Result<Vec<HashAggSink>, QueryError> {
-        let mut handles = Vec::with_capacity(worker_count);
+    let (result_tx, result_rx) = std::sync::mpsc::channel();
+    {
         let progress = crate::engine::cancel::enter_work("aggregate", "rows_consumed", None);
         for receiver in receivers {
             let groups = group_columns.to_vec();
             let worker_aggs = aggs.to_vec();
             let token = cancel_token.clone();
-            let session_info = &session_info;
+            let session_info = session_info.clone();
             let spill = spill_context.clone();
             let abort = Arc::clone(&abort);
-            let prepare_batch = &prepare_batch;
+            let prepare_batch = Arc::clone(&prepare_batch);
             let params = params_snapshot.clone();
             let mut meter = progress.as_ref().map(|progress| progress.worker_meter());
-            handles.push(scope.spawn(move || {
+            let result_tx = result_tx.clone();
+            crate::util::persistent_pool::spawn(move || {
                 let mut abort_guard = WorkerAbortGuard::new(abort);
                 let _cancel_guard = token.map(crate::engine::cancel::enter);
                 let _vector_mode = crate::engine::executor::vec::config::enter_mode(vector_mode);
-                let result =
-                    crate::engine::expr::with_session_expr_info_option(session_info, || {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::engine::expr::with_session_expr_info_option(&session_info, || {
                         let run = || {
                             let mut sink = HashAggSink {
                                 agg: make_parallel_worker_agg(groups, worker_aggs, spill.as_ref()),
@@ -414,13 +415,22 @@ where
                             Some(params) => params.run(run_with_budget),
                             None => run_with_budget(),
                         }
-                    });
+                    })
+                }));
+                let result = match outcome {
+                    Ok(result) => result,
+                    Err(_) => Err(crate::storage::error(
+                        crate::error::catalog::ER_UNKNOWN_ERROR,
+                        messages.worker_panicked,
+                    )),
+                };
                 if result.is_ok() {
                     abort_guard.complete();
                 }
-                result
-            }));
+                let _ = result_tx.send(result);
+            });
         }
+        drop(result_tx);
 
         let produce = (|| -> Result<(), QueryError> {
             let mut next_worker = 0usize;
@@ -439,19 +449,11 @@ where
 
         let mut sinks = Vec::with_capacity(worker_count);
         let mut worker_error = None;
-        for handle in handles {
-            match handle.join() {
-                Ok(Ok(sink)) => sinks.push(sink),
-                Ok(Err(error)) => {
+        for result in result_rx.iter().take(worker_count) {
+            match result {
+                Ok(sink) => sinks.push(sink),
+                Err(error) => {
                     worker_error.get_or_insert(error);
-                }
-                Err(_) => {
-                    worker_error.get_or_insert_with(|| {
-                        crate::storage::error(
-                            crate::error::catalog::ER_UNKNOWN_ERROR,
-                            messages.worker_panicked,
-                        )
-                    });
                 }
             }
         }
@@ -460,7 +462,7 @@ where
         }
         produce?;
         Ok(sinks)
-    })
+    }
 }
 
 struct ParallelWorkerPartials {
@@ -635,7 +637,9 @@ pub(crate) fn run_rollup_finest_compact_parallel(
         &aggs,
         worker_count,
         spill_context.as_ref(),
-        |batch, consume| consume(batch),
+        Arc::new(
+            |batch: Batch, consume: &mut dyn FnMut(Batch) -> Result<(), QueryError>| consume(batch),
+        ),
         ROLLUP_WORKER_MESSAGES,
     )?;
     if sinks.is_empty() {
@@ -1237,7 +1241,17 @@ fn build_parallel_stream_sinks(
         &aggs,
         worker_count,
         spill_context.as_ref(),
-        prepare_batch,
+        {
+            let prepare_batch: Arc<
+                dyn Fn(
+                        Batch,
+                        &mut dyn FnMut(Batch) -> Result<(), QueryError>,
+                    ) -> Result<(), QueryError>
+                    + Send
+                    + Sync,
+            > = Arc::new(prepare_batch);
+            prepare_batch
+        },
         HASH_AGG_WORKER_MESSAGES,
     )?;
     Ok(ParallelStreamBuild::Parallel(sinks))

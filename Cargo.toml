@@ -95,6 +95,7 @@ wodenbase-geo = { path = "crates/wodenbase-geo" }
 num-integer = "0.1"
 hashbrown = "0.14"
 crossbeam-deque = "0.8"
+rayon = "1.12"
 itoa = "1"
 ryu = "1"
 encoding_rs = "0.8"
