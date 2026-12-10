@@ -495,6 +495,16 @@ pub(crate) fn mark_allocator_thread_pool_worker() {
     }
 }
 
+/// Collect this thread's allocator-retained pages. Mimalloc's collect call
+/// visits the calling thread's heap, so protocol/session and short-lived
+/// native stream workers must invoke it on their own thread rather than
+/// delegating everything to the background reclaimer.
+pub(crate) fn reclaim_local_allocator_cached_memory() {
+    if enabled() {
+        let _ = allocator_pressure_relief();
+    }
+}
+
 /// Collect on the allocation owner's thread at a completed phase/task
 /// boundary. Ordinary small tasks perform no OS sampling or allocator walk.
 /// Active peers retain their heaps; all admission ceilings remain unchanged.
@@ -649,12 +659,19 @@ fn refresh_memory_limit_for_statement_start() {
 
 impl Drop for StatementActivityGuard {
     fn drop(&mut self) {
-        if should_request_reclaim_after_statement(self.started.elapsed()) {
+        let long_statement = should_request_reclaim_after_statement(self.started.elapsed());
+        if long_statement {
             HEADROOM_RECLAIM_PENDING.fetch_or(RECLAIM_LONG_STATEMENT, Ordering::Release);
         }
         let prior = ACTIVE_STATEMENTS.fetch_sub(1, Ordering::AcqRel);
         if prior <= 1 {
             notify();
+        }
+        // The session/protocol thread owns its own allocator heap. The idle
+        // reclaimer cannot visit it, so collect the coordinator's retired
+        // statement buffers here after the response path has released them.
+        if long_statement {
+            reclaim_local_allocator_cached_memory();
         }
     }
 }

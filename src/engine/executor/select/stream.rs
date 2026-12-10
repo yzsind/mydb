@@ -18,20 +18,33 @@ thread_local! {
     };
 }
 
-pub(in crate::engine::executor) struct ActiveStreamWorker;
+pub(in crate::engine::executor) struct ActiveStreamWorker {
+    started: std::time::Instant,
+}
 
 impl ActiveStreamWorker {
     pub(in crate::engine::executor) fn enter() -> Self {
         ACTIVE_STREAM_WORKERS.fetch_add(1, Ordering::Relaxed);
         ACTIVE_STREAM_WORKER_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
-        Self
+        Self {
+            started: std::time::Instant::now(),
+        }
     }
 }
 
 impl Drop for ActiveStreamWorker {
     fn drop(&mut self) {
-        ACTIVE_STREAM_WORKER_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+        let depth = ACTIVE_STREAM_WORKER_DEPTH.with(|depth| {
+            depth.set(depth.get().saturating_sub(1));
+            depth.get()
+        });
         ACTIVE_STREAM_WORKERS.fetch_sub(1, Ordering::Relaxed);
+        // Native stream workers are short-lived and own allocator heaps that
+        // the background reclaimer cannot visit. Collect on the owner thread
+        // once a worker has done enough work to have accumulated free pages.
+        if depth == 0 && self.started.elapsed() >= std::time::Duration::from_millis(50) {
+            crate::engine::memory_reclaimer::reclaim_local_allocator_cached_memory();
+        }
     }
 }
 
