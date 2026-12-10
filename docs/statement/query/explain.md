@@ -72,6 +72,20 @@ EXPLAIN ANALYZE SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id;
 
 The third statement really scans and aggregates data; do not wrap write statements that you do not want executed in `EXPLAIN ANALYZE`.
 
+## Calendar Day Predicates
+
+A `WHERE` predicate that rejects NULL-extended rows can turn an outer join
+into an inner join and move a filter closer to its input. This includes
+`NOT ISNULL(column)` and supported comparisons with NULL-propagating date
+functions.
+
+Comparisons of `DATE(column)` or `DATE_FORMAT(column, '%Y-%m-%d')` with a
+constant calendar day can use conservative B-tree or Zone Map bounds on
+`DATE` and `DATETIME` columns. The query still evaluates the original
+predicate for candidate rows. Bounds retain rows that may require special
+calendar handling, including warning-producing zero dates. Access path
+selection depends on the comparison domain, available indexes and statistics.
+
 ## Related Statements
 
 - [SELECT](select.md)

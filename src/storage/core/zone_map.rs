@@ -7704,6 +7704,37 @@ fn compile_zone_predicate(table: &TableSchema, expr: &Expr) -> Option<ZonePredic
                     | BinaryOp::GtEq
             ) =>
         {
+            if let Some(bounds) = crate::planner::index_bounds::calendar_day_bounds(table, expr) {
+                let column = bounds.column;
+                let comparison = |op, value: &Value| {
+                    Some(ZonePredicateProgram::Compare {
+                        column_id: column.column_id,
+                        op,
+                        membership_hash: None,
+                        query: zone_scalar_physical(column, value)?,
+                    })
+                };
+                let low = bounds.low.as_ref().and_then(|(value, inclusive)| {
+                    comparison(if *inclusive { BinaryOp::GtEq } else { BinaryOp::Gt }, value)
+                });
+                let high = bounds.high.as_ref().and_then(|(value, inclusive)| {
+                    comparison(if *inclusive { BinaryOp::LtEq } else { BinaryOp::Lt }, value)
+                });
+                let range = match (low, high) {
+                    (Some(low), Some(high)) => ZonePredicateProgram::And(Box::new(low), Box::new(high)),
+                    (Some(bound), None) | (None, Some(bound)) => bound,
+                    (None, None) => return None,
+                };
+                // Tagged temporal columns have no order summary. Also
+                // retain zones that may contain a warning-producing zero.
+                return Some(match bounds.warning_zero {
+                    Some(zero) => ZonePredicateProgram::Or(
+                        Box::new(range),
+                        Box::new(comparison(BinaryOp::Eq, &zero)?),
+                    ),
+                    None => range,
+                });
+            }
             let (column, value, op, constant) = if let (Some(column), Some(value)) =
                 (expr_column(table, left), literal_value(right))
             {
