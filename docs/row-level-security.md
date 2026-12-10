@@ -1,8 +1,7 @@
 # Row-level security
 
 Row-level security (RLS) adds row visibility and write checks to normal SQL
-privileges. This page documents the supported behavior and current boundaries;
-see the [Feature Overview](feature-overview.md) for release maturity.
+privileges.
 
 ## Privileges and bypass
 

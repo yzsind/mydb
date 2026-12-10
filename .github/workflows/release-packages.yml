@@ -58,11 +58,11 @@ jobs:
           python scripts/verify_release_package.py --package (Get-ChildItem C:/tmp/mydb/release-windows/wodenbase-*-windows-x86_64.zip).FullName --output C:/tmp/mydb/release-windows-smoke
       - uses: actions/upload-artifact@v4
         with:
-          name: release-windows-x64
+          name: wodenbase-release-windows-x86_64
           path: |
-            C:/tmp/mydb/release-windows/*.zip
-            C:/tmp/mydb/release-windows/*.build-manifest.json
-            C:/tmp/mydb/release-windows/*.Cargo.lock
+            C:/tmp/mydb/release-windows/wodenbase-*-windows-x86_64.zip
+            C:/tmp/mydb/release-windows/wodenbase-*.build-manifest.json
+            C:/tmp/mydb/release-windows/wodenbase-*.Cargo.lock
             C:/tmp/mydb/release-windows/SHA256SUMS
             C:/tmp/mydb/release-windows-smoke/result.json
           if-no-files-found: error
@@ -70,7 +70,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: release-windows-diagnostics
+          name: wodenbase-release-windows-diagnostics
           path: C:/tmp/mydb/release-windows-smoke/*.log
 
   linux:
@@ -106,11 +106,11 @@ jobs:
             --output /tmp/mydb/release-linux-smoke
       - uses: actions/upload-artifact@v4
         with:
-          name: release-linux-x86_64
+          name: wodenbase-release-linux-x86_64
           path: |
-            /tmp/mydb/release-linux/*.tar.gz
-            /tmp/mydb/release-linux/*.json
-            /tmp/mydb/release-linux/*.Cargo.lock
+            /tmp/mydb/release-linux/wodenbase-*-linux-x86_64.tar.gz
+            /tmp/mydb/release-linux/wodenbase-*.json
+            /tmp/mydb/release-linux/wodenbase-*.Cargo.lock
             /tmp/mydb/release-linux/SHA256SUMS
             /tmp/mydb/release-linux-smoke/result.json
             /tmp/mydb/linux-glibc217/abi.json
@@ -120,5 +120,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: release-linux-diagnostics
+          name: wodenbase-release-linux-diagnostics
           path: /tmp/mydb/release-linux-smoke/*.log

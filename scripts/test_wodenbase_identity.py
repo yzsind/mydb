@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tomllib
 
 from test_native_readiness import Servers, free_port, query
 
@@ -32,6 +33,9 @@ def main():
         parser.error('--output must be below /tmp/mydb')
     root.mkdir(parents=True, exist_ok=False)
     binary = args.binary.resolve()
+    manifest = Path(__file__).resolve().parents[1] / 'Cargo.toml'
+    product_version = tomllib.loads(manifest.read_text())['package']['version']
+    version_prefix = f'8.0.46-wodenbase-{product_version}-'
     env = {k: v for k, v in os.environ.items() if not k.startswith(('WB_', 'MYDB_'))}
     env.update(WB_DATA_DIR=str(root / 'must-not-exist'), TMPDIR='/tmp/mydb')
     checks = []
@@ -48,7 +52,7 @@ def main():
         return result
 
     broken = dict(MYDB_ROOT_PASSWORD='never-print-this-secret', WB_PORT='invalid')
-    invoke('version-independent', ['--version'], broken, True, '8.0.46-wodenbase-1.0.8-')
+    invoke('version-independent', ['--version'], broken, True, version_prefix)
     invoke('help-independent', ['--help'], broken, True, 'wodenbase')
     invoke('backup-independent', ['backup', '--help'], broken, True, 'wodenbase-backup')
     result = invoke('legacy-env', [], {'MYDB_ROOT_PASSWORD': broken['MYDB_ROOT_PASSWORD']},
@@ -78,7 +82,7 @@ def main():
         process, connection = servers.start('current-data', free_port(),
                                             {'WB_DISK_RECOVERY_RESERVE_BYTES': '0'})
         version, comment = query(connection, 'SELECT VERSION(),@@version_comment')[0]
-        assert version.startswith('8.0.46-wodenbase-1.0.8-') and comment == 'wodenbase'
+        assert version.startswith(version_prefix) and comment == 'wodenbase'
         query(connection, 'SET SESSION wb_recyclebin=OFF')
         assert query(connection, 'SELECT @@wb_recyclebin') == ((0,),)
         for sql in ['SHOW ENGINE WB STATUS', 'SHOW WB MEMORY',

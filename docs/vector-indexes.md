@@ -270,7 +270,7 @@ rejects older persistent databases; there is no automatic historical migration.
 
 The existing MySQL vector wire type and array text output are retained.
 `VECTOR_TO_BINARY` and `VECTOR_FROM_BINARY` expose explicit native payload
-I/O. ROW/FULL binlog values use the versioned `WBVEC2` BLOB envelope to
+I/O. ROW/FULL binlog values use the versioned `WBVEC3` BLOB envelope to
 preserve datatype and dimension.
 
 See the [vector function reference](function/vector/README.md).

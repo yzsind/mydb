@@ -5,7 +5,7 @@ documentation from the matching Git tag when operating a downloaded release.
 [Release notes](README.md#getting-started-and-deployment) and dated benchmark
 reports keep their identified versions, settings and evaluation boundaries.
 
-The current package version is `1.0.8`. Read
+The current package version is `1.0.9`. Read
 [current source changes](current-source.md) and
 [changing versions](changing-versions.md) before reusing a data directory,
 restoring a physical backup, or connecting native replicas. A product version
@@ -29,7 +29,7 @@ so that it can be pasted outside this repository.
 
 ## Documentation contracts
 
-The [feature overview](feature-overview.md) states preview maturity, and the
+The [feature overview](feature-overview.md) summarizes capabilities, and the
 [MySQL compatibility reference](mysql80-compatibility.md) describes supported
 behavior and intentional differences. A listed MySQL-shaped metadata object
 does not imply that its corresponding subsystem is implemented. Unsupported

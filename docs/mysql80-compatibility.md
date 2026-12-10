@@ -20,7 +20,7 @@ relied upon":
 |---|---|
 | **✅ Compatible** | The feature is genuinely implemented and the main observable semantics align with MySQL 8.0.46 |
 | **◑ Partially compatible** | Core capabilities work, but semantic, scope, performance, or operational differences explicitly listed in this document exist |
-| **△ Metadata compatible** | Parsed, persisted, or echoed for migration/tool compatibility without producing the corresponding physical effect; must be accompanied by a warning |
+| **△ Metadata compatible** | Parsed, persisted, or echoed for migration/tool compatibility without the corresponding physical effect. The compatibility contract requires a warning. The replication section lists current exceptions. |
 | **➕ wodenbase extension** | Capabilities offered by wodenbase in addition to what MySQL 8.0.46 provides |
 | **❌ Not supported** | Returns a clear error (usually 1235/1064/1231); never a silent no-op |
 
@@ -39,9 +39,6 @@ rules, and the catalog refresh process.
 The wodenbase database core is implemented in Rust (2021 edition, `tokio`). Its
 goal is compatibility with MySQL clients and common SQL, not a byte-for-byte
 replica of InnoDB, the plugin ABI, or the complete MySQL operations ecosystem.
-wodenbase is a public preview. The [Feature Overview](feature-overview.md)
-states release maturity, and this document records supported behavior,
-intentional differences, and migration boundaries.
 
 ### Overall Conclusions
 
@@ -133,7 +130,7 @@ results or affected-row counts with MySQL:
 - Account matching follows the MySQL 8.0.46 Host-first order for literal IP/hostname, CIDR, netmask, wildcard, and anonymous accounts; `CURRENT_USER()` returns the authorization ID actually matched.
 - **Prepared statements**: strict single-statement PREPARE, full parameter typing, the global `max_prepared_stmt_count`, long data, server-side read-only cursors (process-level registry, throttled by `WB_CURSOR_*`), and prepared CALL with multiple result sets/OUT parameters. Opened cursor workers are isolated from later commands and expired EXECUTE deadlines while retaining connection cancellation. Each cursor FETCH refreshes cancellation state and applies the session execution deadline; idle expiry releases registry capacity and the streaming snapshot even if its connection sends no command. Input that cannot be prepared or contains multiple statements fails explicitly at the PREPARE stage and is never executed via text substitution.
 - **`CLIENT_OPTIONAL_RESULTSET_METADATA`**: a real session-only `resultset_metadata={FULL|NONE}`; both PREPARE_OK and text/binary result sets carry `metadata_follows`.
-- **Capability negotiation**: client flags are intersected with the server's advertisement; FOUND_ROWS, INTERACTIVE, MULTI_RESULTS, PS_MULTI_RESULTS, QUERY_ATTRIBUTES, and SESSION_TRACK are supported. Multi-factor authentication is not implemented, so the MFA bit is not advertised.
+- **Capability negotiation**: client flags are intersected with the server's advertisement. FOUND_ROWS, INTERACTIVE, MULTI_RESULTS, PS_MULTI_RESULTS, QUERY_ATTRIBUTES, and SESSION_TRACK are supported. Authentication uses a single factor, so the MFA bit is not advertised.
 - **Protocol compression**: zlib and feature-gated zstd are supported; `zstd-compression` is enabled by default, so both are available in the default build. The master switch is `WB_COMPRESS_PROTOCOL` and the per-algorithm switches are `WB_COMPRESS_ZLIB` / `WB_COMPRESS_ZSTD`; when disabled, the corresponding capability is not advertised, and when both algorithms are negotiated, zstd is preferred.
 - **Query attributes**: text/binary command parsing carries typed statement-level attributes readable via `MYSQL_QUERY_ATTRIBUTE_STRING(name)`; each new command clears the previous attributes.
 - **Session tracking**: schema, configured system variables, and the state-change channel have real notifications; `session_track_gtids` / `session_track_transaction_info` accept only `OFF` and provide no GTID or transaction state/characteristics notifications.
@@ -166,9 +163,9 @@ results or affected-row counts with MySQL:
 - **TRUNCATE on a view**: returns 1347 (`not BASE TABLE`), preserving an explicit object-type diagnostic instead of MySQL's missing-table error 1146.
 - **Expression defaults during ALTER**: column-dependent defaults are evaluated for existing rows during COPY, including partitioned tables and concurrent-write replay. RENAME COLUMN and CHANGE COLUMN rewrite dependent DEFAULT expressions along with generated expressions. A DEFAULT expression that references an AUTO_INCREMENT column is rejected with error 3768.
 - **Adding AUTO_INCREMENT columns**: a compound ALTER can add the column and its key together, assigning values to existing rows and preserving the session increment/offset. Supported COPY plans allow concurrent writes, including `LOCK=NONE`, on Strict, Relaxed and Memory storage. Existing-row assignments survive replay, and publication advances the allocator highwater. Initial numbering follows the physical scan order.
-- **CHECK constraints**: ✅ all actions
-- **Foreign keys (FK)**: ✅ all four referential actions, including cascades
-- **Online CHECK / FK ALTER**: ➕ constraint-only ALTERs allow concurrent reads and writes by default, including CHECK add/enable/disable, FK add and DROP+ADD replacement, and atomic publication of multiple constraints. Preparation and publication use short write barriers; `LOCK=SHARED` allows reads and blocks writes, `LOCK=EXCLUSIVE` retains exclusive semantics. Enabling a not-yet-enabled CHECK, disabling, and dropping constraints do not scan existing data; mixed column/index/options/rename/partition actions use atomic online COPY where a physical generation is required.
+- **CHECK constraints**: ✅ add, drop, enable, and disable. Adding an enforced CHECK or enabling an existing CHECK validates existing rows and returns 3819 if a row violates the constraint.
+- **Foreign keys (FK)**: ✅ `RESTRICT`, `NO ACTION`, `CASCADE`, and `SET NULL`. `SET DEFAULT` is rejected, as in InnoDB.
+- **Online CHECK / FK ALTER**: ➕ constraint-only ALTERs allow concurrent reads and writes by default, including CHECK add/enable/disable, FK add and DROP+ADD replacement, and atomic publication of multiple constraints. Preparation and publication use short write barriers. `LOCK=SHARED` allows reads and blocks writes, and `LOCK=EXCLUSIVE` retains exclusive semantics. Adding a NOT ENFORCED CHECK, disabling a CHECK, and dropping constraints need no validation scan. Mixed column/index/options/rename/partition actions use atomic online COPY where a physical generation is required.
   See [ALTER TABLE](statement/ddl/alter-table.md) for supported syntax and boundaries.
 - **`ALTER TABLE ALGORITHM={INSTANT|INPLACE|COPY|DEFAULT}`**: ✅
   ➕ Column type changes within the supported range are online by default and also accept `COPY, LOCK=NONE`; supported plans cover strict/non-strict conversion, Memory storage, LOBs, partitioning, existing vector indexes, FULLTEXT and SPATIAL indexes — see [Online Column Type Change](online-column-type-change.md).
@@ -220,9 +217,10 @@ results or affected-row counts with MySQL:
 
 | Type | Status |
 |---|---|
-| B-tree (including unique, composite, covering INCLUDE, prefix, descending declarations, functional/expression, and invisible indexes) | ✅/➕ |
+| B-tree (including unique, composite, covering INCLUDE, prefix, functional/expression, and invisible indexes) | ✅/➕ |
+| Descending B-tree key parts | △ `DESC` is retained with a warning. Physical keys use ascending encoding, so mixed-direction order can require a sort. |
 | JSON multi-valued index | ✅ |
-| FULLTEXT (BM25 + boolean mode) | ✅ |
+| FULLTEXT (natural-language and Boolean modes) | ◑ BM25 scoring can differ from MySQL. Query expansion is unsupported. |
 | SPATIAL (persistent R-tree) | ✅ |
 | HNSW vector index (`USING HNSW`) | ➕ see [§9](#9-vector-search) |
 | IVF vector index (`USING IVF`) | ➕ see [§9](#9-vector-search) |
@@ -651,7 +649,7 @@ accept both formats, while variable reads return the canonical hyphenated name.
 
 ### EXPLAIN
 
-**✅ `EXPLAIN FORMAT={TRADITIONAL|JSON|TREE} [ANALYZE]`, `EXPLAIN FOR CONNECTION`, `EXPLAIN TABLE t` (8.0.19+).**
+**◑/➕ `EXPLAIN FORMAT={TRADITIONAL|JSON|TREE} [ANALYZE]`, `EXPLAIN FOR CONNECTION`, `EXPLAIN TABLE t` (8.0.19+).** Supported formats and output differ from MySQL for some statements.
 
 - `INSERT` / `REPLACE` / `UPDATE` / `DELETE` all support the three formats. TRADITIONAL
   keeps MySQL's 12-column metadata, unavailable fields for target tables return SQL `NULL`, and partition-pruning results
@@ -724,7 +722,11 @@ Query hints (`/*+ ... */` and table-level `USE/FORCE/IGNORE INDEX`) are covered 
 
 ### validate_password Component
 
-➕/✅ opt-in via `INSTALL COMPONENT 'file://component_validate_password'` (off by default, aligned with MySQL; unknown components report 3529). Once enabled, plaintext passwords in CREATE/ALTER USER and SET PASSWORD are policy-checked (LOW/MEDIUM/STRONG); weak passwords report 1819. `authentication_policy` is settable with format validation (violations report 1231).
+➕/✅ opt-in via `INSTALL COMPONENT 'file://component_validate_password'` (off by default, aligned with MySQL; unknown components report 3529). Once enabled, plaintext passwords in CREATE/ALTER USER and SET PASSWORD are policy-checked (LOW/MEDIUM/STRONG); weak passwords report 1819.
+
+Separately, `authentication_policy` is a compatibility setting. Assignments
+validate the format (1231 on invalid input) and warn with 1287 because
+wodenbase authenticates with a single factor.
 
 Component installation survives restart and is visible in `mysql.component`.
 Dictionary files are unsupported: setting a nonempty
@@ -917,15 +919,18 @@ and temporals should be explicitly `CAST(... AS JSON)`.
 
 **GIS / `ST_*`**
 
-The compatibility baseline is fixed at MySQL 8.0.46. wodenbase supports 111
-official function names and aliases, supports the single `SRID + WKB`
-storage/protocol format, column-level `SRID n`, strict Geometry coercion,
-5152 SRS entries and 47 unit metadata entries, the `ST_Collect` aggregate, and
-page-backed persistent R-trees with WAL recovery and physical replication. Planar area, length, and
-distance use the project's pure-Rust kernels;
-`ST_Buffer_Strategy` tokens match MySQL's 12-byte format. Geographic
-area/length/distance, polygon set operations, and Buffer without a reliable
-pure-Rust implementation return clear errors — no silent degradation.
+The GIS inventory registers 111 function names and aliases. wodenbase uses
+the `SRID + WKB` storage/protocol format and supports column-level `SRID n`,
+strict Geometry coercion, 5,152 SRS definitions, 47 unit definitions, the
+`ST_Collect` aggregate, and persistent R-trees covered by WAL and physical
+replication. Planar area, length, and distance use Rust geometry kernels.
+
+`ST_Buffer_Strategy` returns MySQL-format 12-byte tokens. `ST_Buffer`,
+`ST_Union`, `ST_Intersection`, `ST_Difference`, and `ST_SymDifference` are
+unsupported and return 1305 for valid non-NULL inputs. `ST_Area`,
+`ST_Length`, and `ST_Distance` reject geographic SRS input with 3618.
+`ST_Distance_Sphere` supports Point and MultiPoint inputs within its
+documented SRID rules.
 
 wodenbase also preserves typed empty LineString, Polygon, MultiPoint,
 MultiLineString, and MultiPolygon values, including WKT/WKB round trips.
@@ -935,12 +940,11 @@ spelling shown in [OGC Simple Feature Access](https://docs.ogc.org/is/05-126/05-
 MySQL can read this spelling. Typed empty values require conversion before
 export to MySQL.
 
-"Registered" here does not mean every input shape is accepted. Still missing
-are SRS DDL/dynamic privileges and DD persistence, full EPSG projection
-transforms, complete geographic/axis-order semantics, all Geometry combinations
-for set operations, `ST_Collect` window/native vector channels, and full compatibility coverage. GIS is
-therefore not yet marked "fully compatible". See [Spatial Functions](function/spatial/README.md)
-for function-specific input restrictions and errors.
+SRS DDL and its dynamic privileges are unsupported. For `ST_Transform`,
+the supported nonidentity transformation pair is EPSG:4326 and EPSG:3857 in
+either direction. `ST_Collect` is available as a plain aggregate, with no
+window form. Constructor axis-order options and planar operations have
+function-specific limits. [Spatial functions](function/spatial/README.md)
 
 **Vector**
 `VECTOR` `VEC_DISTANCE` `DISTANCE` `COSINE_DISTANCE` `L2_DISTANCE` `INNER_PRODUCT` `DOT_PRODUCT` `MAX_INNER_PRODUCT_DISTANCE` `VECTOR_DIM` `VECTOR_NORM` `L2_NORMALIZE` `TO_VECTOR`/`STRING_TO_VECTOR` `FROM_VECTOR`/`VECTOR_TO_STRING` `SUBVECTOR`
@@ -1046,7 +1050,7 @@ Procedure bodies support the full procedural language: `BEGIN…END`, `DECLARE` 
 
 ### Event Scheduler
 
-**✅** `CREATE [DEFINER=][IF NOT EXISTS] EVENT [OR REPLACE]`, `ALTER`/`DROP EVENT`, `SHOW EVENTS`/`SHOW CREATE EVENT`, `information_schema.events`, the `event_scheduler` sysvar.
+**✅/➕** `CREATE [DEFINER=...] EVENT [IF NOT EXISTS]`, `ALTER`/`DROP EVENT`, `SHOW EVENTS`/`SHOW CREATE EVENT`, `information_schema.events`, and the `event_scheduler` sysvar. `CREATE OR REPLACE EVENT` is a wodenbase extension.
 
 - Persisted `mysql.events` (sql_mode / time_zone snapshots); a per-engine background scheduler thread uses `Notify` wakeups and a bounded worker pool, independent events may run concurrently, and bodies check privileges under the definer identity.
 - Recurring executions of the same event may overlap, as in MySQL 8.0. Each execution starts with a fresh statement clock and replays the stored mode, including an empty `sql_mode`.
@@ -1154,7 +1158,8 @@ synchronization state, filtered by SELECT/UPDATE privileges on each sequence.
 
 - **`SHOW ENGINE WB STATUS` / `SHOW ENGINE INNODB STATUS`** return one `Type`/`Name`/`Status` row containing the native wodenbase monitor report. Sections summarize durability, transactions and bounded lock-wait details, WAL/checkpoints, buffer pool/I/O, memory/execution, undo/purge and caches. Full individual metrics remain queryable in `information_schema.WB_ENGINE_STATUS`; both interfaces require global PROCESS (the table returns no rows without it).
 - ➕ **`SHOW WB MEMORY` / `SHOW WB MEMORY SESSIONS`**: the former shows current/peak/limit by functional category — data/index/LOB/vector raw pages, storage scratch, undo, SQL cache/executor, hit ratios, and the statistics scope; governed accounting and cache details are distinguished by an attribution field, with only rows marked YES contributing to totals — while the latter shows every connection's active query budget, spills, and retained prepared/CTE caches. Complex ASTs/plans use stable estimates marked `ESTIMATE`, governed categories are marked `CHARGED`, and workspace reservations are marked `RESERVATION`; `NULL` is returned when the OS cannot be sampled or hit ratios have no samples. The session view contains no SQL text.
-- **Three logs** + `log_output={FILE|TABLE|FILE,TABLE|NONE}`: slow log, general log, error log.
+- **Log destinations**: `log_output={FILE|TABLE|FILE,TABLE|NONE}` controls the
+  general and slow query logs. The error log uses its own file destination.
 - **`KILL CONNECTION|QUERY`**, **controlled shutdown/restart** (`SHUTDOWN` / `COM_SHUTDOWN` / `RESTART`, all requiring the `SHUTDOWN` privilege; SIGINT/SIGTERM follow the same graceful sequence).
 
 ---
@@ -1174,7 +1179,7 @@ synchronization state, filtered by SELECT/UPDATE privileges on each sequence.
 - **Transactions and boundaries**: transaction deltas provide read-your-writes; shared vector index changes follow commit, rollback, savepoint, and XA boundaries. Invalid vector values report 50001 and dimension mismatches report 50002; cosine indexes reject zero vectors. LIMIT/OFFSET and visibility rules apply to both exact and approximate paths, but ANN candidate selection does not guarantee the same nearest-neighbor rows or recall as a brute-force scan.
 - **Two storage backends** (`WB_VECTOR_STORAGE`, default `paged`): HNSW and native IVF use the shared `.hvec` page container, both incorporated into the buffer pool and physical WAL; the `memory` backend uses in-memory graph/inverted structures respectively and serves as the diffing oracle.
 - **Operations/import**: `LOAD DATA`/`LOAD XML` accept `[x,…]` text; `WB_LOAD_DATA_VECTOR_FORMAT=base64` accepts little-endian f32; `OPTIMIZE TABLE` performs HNSW compaction or IVF retraining.
-- **Replication**: wodenbase row-based binlog encodes VECTOR as a MySQL `LONG BLOB` with a `WBVEC2` typed envelope; MySQL can store it losslessly as a BLOB, and a wodenbase replica validates datatype, dimension and payload.
+- **Replication**: wodenbase row-based binlog encodes VECTOR as a MySQL `LONG BLOB` with a `WBVEC3` typed envelope. MySQL can store those bytes in a BLOB, and a wodenbase replica validates the vector datatype, dimension, and payload.
 - GUCs: `wb_hnsw_*`, `wb_ivf_*`; hints are `HNSW_EF(n)`, `IVF_NPROBE(n)`, and `NO_VECTOR_INDEX`.
 
 ---
@@ -1195,8 +1200,13 @@ wodenbase ships **two fully independent** replication stacks, distinguished in t
 - The connection requires the source to use `binlog_format=ROW` / `binlog_row_image=FULL`, otherwise 1235.
   **The receiver supports `PARTIAL_JSON`**: JSON_DIFF is applied to the full before-image before writing;
   a missing full image or mismatched target type fails explicitly. This does not mean MINIMAL/NOBLOB is received.
-- ◑ Single SQL applier (no MTS multi-threaded/parallel apply; `replica_parallel_*` is advisory); consecutive
-  row-only source transactions still commit independently in order but may share a bounded durability barrier at the highest WAL LSN.
+- ◑ A single SQL applier executes transactions in order. `replica_parallel_workers`
+  is read-only (1238 on assignment). `replica_parallel_type` records a
+  compatibility value without warning or effect on scheduling.
+  Consecutive row-only source transactions may share a bounded durability
+  barrier while committing independently in order.
+- The receiver can decompress MySQL binary-log transaction payloads. The
+  replication connection compression option is advisory.
 
 STRICT apply errors remain errors after STOP/START or restart. Recovery skips a row transaction only when an apply receipt committed atomically with its data proves that the same source UUID and boundary were already applied; relay replay does not force IDEMPOTENT mode.
 
@@ -1219,13 +1229,11 @@ are read-only rather than writable stubs. `binlog_format` / `binlog_row_image` /
 `binlog_row_metadata` and friends are
 boundary-validated (supported values are idempotent, others report 1231).
 
-`binlog_row_metadata=FULL` currently emits SIGNEDNESS, COLUMN_NAME,
-COLUMN_CHARSET, and ENUM_AND_SET_COLUMN_CHARSET optional metadata. Other
-MySQL FULL fields, including primary-key descriptions, ENUM/SET member
-lists, and geometry subtypes, are omitted. Consumers needing those fields
-must obtain the table schema separately. FDE events retain their checksum
-trailer even under `binlog_checksum=NONE`, as required by MySQL's format;
-subsequent events then omit checksums.
+`binlog_row_metadata=FULL` emits column names and visibility, plus numeric
+signedness, column collation IDs, ENUM/SET collations and member lists,
+geometry subtypes, and primary-key column positions and prefix lengths where
+applicable. FDE events retain their checksum trailer under
+`binlog_checksum=NONE`. Subsequent events then omit checksums.
 
 GTID dump excludes already executed transactions throughout the stream, including
 sets with holes and exclusions spanning bounded batches or rotated files.
@@ -1253,7 +1261,12 @@ for those catalogs; unsupported direct catalog writes remain explicit errors.
 - **Semisynchronous transport**: semi-sync binlog dumps require an uncompressed connection. A compressed semi-sync dump returns error 1235 before sending events; it never silently degrades ACK handling. Ordinary compressed SQL and asynchronous binlog dumps remain supported.
 - **Packet limits**: existing connections retain their `max_allowed_packet` snapshot, including accumulated prepared long data. `SET GLOBAL max_allowed_packet` seeds new connections; RESET CONNECTION and CHANGE USER refresh session defaults.
 - **Semisynchronous source side**: `rpl_semi_sync_source_*` (+ the legacy `master_*` aliases) are real sysvars, `Rpl_semi_sync_source_*` SHOW STATUS is real, and the synchronous-ack release-commit loop works end to end. **OFF by default**.
-- ❌ The source supports only `binlog_row_image=FULL` (no MINIMAL/NOBLOB or `PARTIAL_JSON`); ❌ the source supports only the ROW format (no STATEMENT/MIXED).
+- ❌ The source requires `binlog_format=ROW` and `binlog_row_image=FULL`.
+  It rejects STATEMENT/MIXED and MINIMAL/NOBLOB with 1231.
+- ◑ The source accepts `binlog_row_value_options=PARTIAL_JSON` without a
+  warning and still emits full JSON after-images.
+  `binlog_transaction_compression=ON` returns 1231.
+  [MySQL binary-logging options](https://dev.mysql.com/doc/refman/8.0/en/replication-options-binary-log.html)
 
 ### wodenbase → wodenbase Native Physical Replication
 
@@ -1277,7 +1290,10 @@ writes InnoDB tablespaces, redo/undo, or data dictionary formats.
 - **MVCC**: the source of truth for visibility is the heap row header; index-only scans check the heap MVCC
   header when necessary and can short-circuit when the B-tree leaf `page_max_trx_id` satisfies the safety condition. The project has removed
   visibility-map files.
-- **WAL**: segmented, group commit, platform-adaptive sync method (`WB_WAL_SYNC_METHOD`: `fsync` by default on macOS, `fdatasync` on Linux; true power-loss resistance requires an explicit `fullfsync`). The redo phase of crash recovery can replay in parallel.
+- **WAL**: segmented, with group commit and parallel redo. `WB_WAL_SYNC_METHOD`
+  defaults to `fsync` on macOS and `fdatasync` on Linux. On macOS, select
+  `fullfsync` to request a flush through the device write cache.
+  [Durability configuration](configuration-resources.md)
 - **undo**: segmented + two-tier images (in-memory cache + on-disk segments), with `WB_UNDO_*` controlling retention/compression; a per-transaction undo cap guards against runaway large transactions.
 - **LOB / overflow**: the inline ↔ overflow threshold is `wb_lob_inline_max`; up to 4 GiB is supported; optional transparent lz4 compression (`wb_lob_compression`).
 - **Zone Map**: ➕ enabled by default for persistent user tables; persisted per storage object as **v8 `.zm` paged files**,
@@ -1314,7 +1330,8 @@ mysql.sequences / mysql.sequence_values   sequence definitions and recovery stat
 
 Current format versions are listed in
 [Storage Format Versions](storage-format-versions.md).
-WAL v28 includes the generic PageDelta, and Zone Map pages are covered by physical backups, checkpoints, and native replication.
+The current WAL uses generic PageDelta records. Physical backups, checkpoints,
+and native replication cover Zone Map pages.
 
 > wodenbase **keeps no legacy dev storage compatibility paths**. Version mismatch → use a new `WB_DATA_DIR` or rebuild. See [Data Directory, Persistence, and Recovery](storage-format.md) for file roles and recovery boundaries.
 
@@ -1364,11 +1381,12 @@ The support markers in this section do not mean the privilege system has passed 
 
 `SHOW [FULL] PROCESSLIST`, `information_schema.PROCESSLIST`,
 `performance_schema.processlist/threads`, and `sys.processlist` share one live
-snapshot. `State`/`Info` return SQL `NULL` for connections with no default
-database selected and for idle connections; foreground connections include the
-client source port in `Host`, and non-`FULL` `Info` is truncated to 100 Unicode
-characters. When a protocol prepared statement executes, `Command=Execute` and
-`Info` keeps the original PREPARE SQL.
+snapshot. The `db` column in SHOW is SQL `NULL` when a connection has no
+selected database.
+Idle connections have SQL `NULL` in `State` and `Info`. Foreground connections
+include the client source port in `Host`, and non-`FULL` `Info` is truncated
+to 100 Unicode characters. When a protocol prepared statement executes,
+`Command=Execute` and `Info` keeps the original PREPARE SQL.
 
 Wired foreground states include `starting`, `checking permissions`, `Opening tables`,
 `optimizing`, `preparing`, `executing`, `update`, `updating`,
@@ -1418,14 +1436,17 @@ degenerate into no-ops.
 - MERGE, PostgreSQL `ON CONFLICT`, UPDATE FROM, and data-modifying CTEs.
 - Non-SQL LANGUAGE for stored routines and UNDO handlers; triggers have no `FOR EACH STATEMENT`
   (MySQL 8.0 itself also lacks the latter two).
-- GIS geographic area/length/distance, full EPSG transforms, some polygon set
-  operations, and Buffer combinations that are not yet supported return clear errors.
+- GIS gaps include geographic `ST_Area`, `ST_Length`, and `ST_Distance`,
+  `ST_Buffer`, all four geometry set operations listed in §6.1, and
+  nonidentity transforms outside EPSG:4326 ↔ EPSG:3857.
 
 **Transactions and Storage**
 
 - InnoDB gap/next-key/predicate locks under RR; use SERIALIZABLE table-level
   shared locks for no-insert-in-range semantics.
-- XA JOIN/RESUME/SUSPEND.
+- `XA START ... JOIN/RESUME` and `XA END ... SUSPEND` return 1235.
+  MySQL 8.0 recognizes these clauses without implementing branch join,
+  resume, or suspension. [MySQL XA restrictions](https://dev.mysql.com/doc/refman/8.0/en/xa-restrictions.html)
 - The MEMORY, CSV, ARCHIVE, MyISAM, and other physical engines for user tables;
   the corresponding `ENGINE=` returns 1286 and is not accepted as a metadata
   placeholder. CSV-compatible display of system log tables does not mean CSV
@@ -1443,16 +1464,19 @@ degenerate into no-ops.
 **Replication**
 
 - STATEMENT/MIXED formats as a binlog source.
-- MINIMAL/NOBLOB and PARTIAL_JSON for the source row image (currently only FULL is emitted).
+- MINIMAL/NOBLOB row images and compressed transaction payloads as a binlog
+  source. The source also emits full JSON after-images when
+  `binlog_row_value_options=PARTIAL_JSON` is set.
 - MTS parallel apply for a MySQL replica; the current single SQL applier executes in order.
-- `CHANGE REPLICATION SOURCE TO` clauses that are merely advisory, such as
-  replica connection compression and custom heartbeat/retry-count limits.
+- Replica connection compression and custom heartbeat/retry-count behavior.
+  The corresponding `CHANGE REPLICATION SOURCE TO` options are accepted
+  with warnings. `SOURCE_CONNECT_RETRY` does control reconnect backoff.
 
 ---
 
 ## 14. Version and Runtime
 
-- **Product version** `1.0.8`. The MySQL handshake and SQL version string use the `8.0.46` compatibility baseline followed by the product version and build date.
+- **Product version** `1.0.9`. The MySQL handshake and SQL version string use the `8.0.46` compatibility baseline followed by the product version and build date.
 - **Default port**: 8738; **pre-created database**: `test` (`DATABASE()` is NULL when the connection specifies no database, and unqualified table names report 1046); **default data directory**: `./data`.
 - **Default account**: `'root'@'localhost'` / `root` (bootstrap only; changeable via `WB_ROOT_PASSWORD`);
   the local TCP loopback matches localhost, and no remote root account is created by default.
@@ -1513,7 +1537,9 @@ The following expression differences are retained:
 
 ### Metadata Lifecycle and Identifier Case
 
-- Database, table, and other object names are stored lowercased uniformly and looked up case-insensitively;
+- User database and table names are normalized to ASCII lowercase and looked
+  up case-insensitively. Column names and canonical system metadata names
+  can retain their declared spelling.
   `@@global.lower_case_table_names` is fixed read-only at `1`, with no support for `0` (case-preserving and case-sensitive)
   or `2` modes. `CREATE DATABASE MyCaseDb` shows up as `mycasedb` in SHOW and information_schema.
   This policy is retained for cross-platform consistency and differs from MySQL's Linux default configuration; see the

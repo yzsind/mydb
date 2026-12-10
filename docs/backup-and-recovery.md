@@ -2,7 +2,7 @@
 
 This guide covers creating, inspecting, querying, restoring, archiving, and retaining native physical backups in wodenbase. It is intended for database administrators and operations staff. Current repository, image, bundle, and catalog versions are listed in the generated [storage format registry](storage-format-versions.md).
 
-wodenbase is a public preview. See the [Feature Overview](feature-overview.md) for release maturity and boundaries. Rehearse recovery in the target deployment environment before using these procedures. For recovery across versions, check the [storage format versions](storage-format-versions.md); the product version alone does not establish physical format compatibility.
+Rehearse recovery in the target deployment environment before using these procedures. Check the [storage format versions](storage-format-versions.md) before restoring across releases.
 
 Pre-rename MyDB physical backups and repositories are incompatible, including
 those labeled `1.0.8`. Keep the original compatible binary to read them; transfer

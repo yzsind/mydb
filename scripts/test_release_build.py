@@ -259,6 +259,7 @@ class PackageLayoutTests(unittest.TestCase):
                                          Path(__file__).with_name('install-systemd.sh').read_bytes())
                         self.assertIn('sudo bash ./install-systemd.sh', (payload / 'README.md').read_text())
                     readme = (payload / 'README.md').read_text()
+                    self.assertNotRegex(readme.lower(), r'public[- ]preview|this preview|preview releases?')
                     self.assertIn('https://github.com/yzsind/wodenbase/blob/main/docs/', readme)
                     self.assertIn('docs/wodenbase-renaming.md', readme)
                     self.assertIn('source revision and worktree status', readme)

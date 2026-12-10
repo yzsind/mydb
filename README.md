@@ -34,7 +34,7 @@ interfaces give services and agents direct access to the same engine. Automatic
 Zone Maps, online schema changes, and directly queryable backups reduce the
 work needed to tune access, evolve data structures, and inspect earlier data.
 
-This source checkout builds wodenbase 1.0.8, a public preview for feature validation and controlled-environment evaluation.
+This source checkout builds wodenbase 1.0.9. See the [1.0.9 release notes](docs/release-notes-1.0.9.md).
 Read [current source changes](docs/current-source.md) and the [rename migration checklist](docs/wodenbase-renaming.md#migration-checklist) before using pre-rename configurations or data. The [historical MyDB 1.0.8 release notes](docs/release-notes-1.0.8.md) describe the earlier release.
 
 | Core advantage | What it gives you |

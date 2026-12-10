@@ -21,9 +21,8 @@ the same engine and business data. Applications can evolve schemas, combine
 keyword and vector retrieval, and call external generation and embedding
 services through a familiar SQL interface.
 
-wodenbase is a public preview for feature validation and evaluation in
-controlled environments. It is not yet a production-grade MySQL replacement,
-and on-disk formats are not guaranteed to be backward compatible.
+Check [physical format compatibility](https://github.com/yzsind/wodenbase/blob/main/docs/changing-versions.md)
+before reusing a data volume across image versions.
 
 ## Highlights
 

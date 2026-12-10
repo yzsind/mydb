@@ -12,9 +12,8 @@ database process runs as the non-root user with UID/GID `10001:10001`. It contai
 the server, `wodenbase-backup`, the native Rust `wodenbase-cli`, a MySQL-compatible SQL
 client, timezone data, and third-party license/source notices.
 
-wodenbase is a public preview for feature validation and evaluation in
-controlled environments. See the [product introduction](../README.md) for
-current capabilities and published performance results. The `latest` image tag
+See the [product introduction](../README.md) for current capabilities and
+published performance results. The `latest` image tag
 can change; record `SELECT VERSION()` and pin an image digest for repeatable
 deployments. Check [physical-format compatibility](changing-versions.md) before
 reusing an existing volume with another image version.

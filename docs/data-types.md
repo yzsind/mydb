@@ -5,8 +5,7 @@ their declaration boundaries, write-time conversion, and comparison and index se
 For overall differences from MySQL 8.0.46, see
 [`mysql80-compatibility.md`](mysql80-compatibility.md). Physical format
 compatibility across versions is tracked in the
-[storage format versions](storage-format-versions.md); see the
-[Feature Overview](feature-overview.md) for release maturity.
+[storage format versions](storage-format-versions.md).
 
 ## 1. Type Overview
 

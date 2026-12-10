@@ -19,7 +19,7 @@ disabled collector does not prove absence of a problem.
 | Historical read fails | WB_TEMPORAL_HISTORY; wb_undo_retention_ms | Check the earliest available time and structural epoch; retention increases cannot restore purged versions. See [time travel](time-travel.md) |
 | Zone Map pruning absent | EXPLAIN; WB_ZONE_MAP_STORAGE | Check coverage, LAST_ERROR, switches and selectivity; conservative fallback preserves results. See [Zone Maps](zone-maps.md) |
 | Local writes rejected after receiver setup | @@GLOBAL.wb_replica_read_only; SHOW REPLICA STATUS | Configuring a channel enables the guard before START; STOP alone can leave it enabled. Finish [cutover checks](mysql-migration.md#validate-and-switch) before allowing independent writes |
-| Source-build startup rejects a released directory | Exact binary identity and storage-format registry | Pre-rename MyDB data is incompatible with this wodenbase checkout even when both report 1.0.8; preserve the original build and use [logical migration](changing-versions.md) |
+| Source-build startup rejects a released directory | Exact binary identity and storage-format registry | Open pre-rename MyDB data with its original compatible build and use [logical migration](changing-versions.md) |
 
 ## Ready-to-run snapshots
 
