@@ -65,8 +65,10 @@ FULLTEXT scoring uses the whole visible table as its corpus. Document count, tot
 
 ## Storage format
 
-This checkout uses catalog format 75, including partial-index predicates and
-transactional FULLTEXT metadata. Released 1.0.2 uses format 72; use a fresh data
-directory and logical transfer when moving between them. See
+Partial-index predicates and transactional FULLTEXT metadata are persisted in
+the catalog. Use the generated registry for this checkout's required catalog,
+WAL and predicate versions; the presence of partial-index support in an older
+build does not establish physical compatibility. Pre-rename MyDB directories
+and backups require a fresh directory and logical transfer. See
 [current source changes](current-source.md), [changing versions](changing-versions.md),
 and [storage format versions](storage-format-versions.md).

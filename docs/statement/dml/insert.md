@@ -64,20 +64,30 @@ See [RETURNING row images and rollback](../../dml-returning.md) and [statement f
 
 ## Examples
 
+Run the [shared table setup](../examples.md#shared-tables) first. It includes
+customers 1 and 2 and a required unique `email`, so the first statement uses a
+new key and the conflict-update statement supplies complete candidate rows.
+
 ```sql
-INSERT INTO customer (id, name) VALUES (1, 'Ada');
+INSERT INTO customer (id, customer_id, name, email)
+VALUES (3, 3, 'Mira', 'mira@example.invalid');
 
-INSERT INTO customer (id, name)
-VALUES (1, 'Ada'), (2, 'Lin')
-ON DUPLICATE KEY UPDATE name = VALUES(name);
+INSERT INTO customer (id, customer_id, name, email)
+VALUES (1, 1, 'Ada Lovelace', 'ada@example.invalid'),
+       (2, 2, 'Lin', 'lin@example.invalid') AS incoming
+ON DUPLICATE KEY UPDATE name = incoming.name;
 
-INSERT INTO archive_order (id, total)
-SELECT id, total FROM orders WHERE created_at < '2025-01-01';
+INSERT INTO archive_order (id, customer_id, total)
+SELECT id, customer_id, total FROM orders WHERE total >= 100;
 
 INSERT INTO counter (id, value) VALUES (1, 1)
 ON DUPLICATE KEY UPDATE value = value + 1
 RETURNING OLD.value, NEW.value;
 ```
+
+The customer table has three rows afterward, with customer 1 renamed to
+`Ada Lovelace`. The INSERT SELECT copies order 1, and the final statement
+returns `(0, 1)` for the counter's old and new values.
 
 ## Related Statements
 

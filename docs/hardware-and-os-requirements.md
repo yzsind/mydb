@@ -192,8 +192,9 @@ is no UDP or multicast requirement.
 
 ## Build toolchain (building from source)
 
-- **Rust 1.95 or newer**; the repository pins 1.95.0 in `rust-toolchain.toml`.
-- A native C toolchain and Perl. RSA authentication builds vendored OpenSSL;
+- **Rust 1.95.0**, selected by `rust-toolchain.toml`; install Rust through
+  rustup and run Cargo from the checkout so the pinned toolchain is used.
+- A native C/C++ toolchain and Perl. RSA authentication builds vendored OpenSSL;
   SQL and native-replication TLS retain the rustls backend. The RSA backend
   requires OpenSSL 3.2 or newer with implicit PKCS#1 rejection and rejects
   incompatible providers at startup.

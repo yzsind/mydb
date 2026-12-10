@@ -34,11 +34,15 @@ def check_literal_function_examples(connection):
     """Compare literal SQL examples with the results printed in their pages."""
     categories = {
         "conversion-charset": "convert_using",
+        "numeric-bit": "pi",
         "encryption-compression": (
             "aes_decrypt aes_encrypt compress md5 sha2 to_base64 uncompress "
             "uncompressed_length"
         ),
         "json": "json_quote json_search json_unquote",
+        "spatial": (
+            "st_asgeojson st_latfromgeohash st_longfromgeohash st_pointfromgeohash"
+        ),
         "string": (
             "bit_length character_length concat find_in_set insert instr lcase "
             "left length locate lower lpad ltrim mid octet_length ord position "
@@ -181,6 +185,33 @@ def main():
             script(c, blocks("docs/statement/examples.md")[0])
             script(c, blocks("docs/statement/ddl/alter-table.md")[0])
         checks.append("shared-setup-alter-reset-twice")
+        script(c, blocks("docs/statement/examples.md")[0])
+        for sql in blocks("docs/statement/query/select.md"):
+            script(c, sql)
+        assert query(
+            c, "SELECT id FROM statement_examples.events "
+            "TABLESAMPLE BERNOULLI (100 ROWS) REPEATABLE (42) ORDER BY id"
+        ) == ((1,), (2,))
+        script(c, blocks("docs/statement/dml/insert.md")[-1])
+        assert query(
+            c, "SELECT id,name,email FROM statement_examples.customer ORDER BY id"
+        ) == (
+            (1, "Ada Lovelace", "ada@example.invalid"),
+            (2, "Lin", "lin@example.invalid"),
+            (3, "Mira", "mira@example.invalid"),
+        )
+        assert query(
+            c, "SELECT id,customer_id,total FROM statement_examples.archive_order"
+        ) == ((1, 1, 120),)
+        assert query(c, "SELECT value FROM statement_examples.counter") == ((1,),)
+        checks.append("shared-select-sampling-insert-and-conflict-update-examples")
+        subprocess.run(
+            [sys.executable, str(ROOT / "examples/graph-rag/retrieve.py"),
+             "--port", str(sql_port)],
+            env=dict(os.environ, MYSQL_USER="root", MYSQL_PASSWORD=secret),
+            check=True,
+        )
+        checks.append("graph-rag-prepared-sql-gql-read-only-snapshot")
         script(c, blocks("docs/partial-indexes.md")[0])
         assert query(
             c, "SELECT id FROM test.partial_users WHERE active=1 ORDER BY id"
