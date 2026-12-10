@@ -27,3 +27,15 @@ where
 {
     pool().spawn(task);
 }
+
+pub(crate) fn run<T, F>(task: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::channel();
+    spawn(move || {
+        let _ = tx.send(task());
+    });
+    rx.recv().ok()
+}
