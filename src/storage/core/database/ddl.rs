@@ -828,7 +828,7 @@ struct CreateTableSchemaSpec {
     primary_key: Vec<String>,
     indexes: Vec<crate::parser::IndexDef>,
     checks: Vec<crate::parser::CheckConstraintDef>,
-    partition: Option<crate::parser_partition::PartitionDef>,
+    partition: Option<crate::parser::partition::PartitionDef>,
     table_charset: String,
     table_collation: String,
     column_comments: Vec<(String, String)>,
@@ -850,7 +850,7 @@ struct PreparedCreateTableSchema {
     primary_key: Vec<String>,
     indexes: Vec<IndexSchema>,
     check_defs: Vec<crate::parser::CheckConstraintDef>,
-    partition: Option<crate::parser_partition::PartitionDef>,
+    partition: Option<crate::parser::partition::PartitionDef>,
     table_charset: String,
     table_collation: String,
     column_comments: Vec<(String, String)>,
@@ -1805,7 +1805,7 @@ impl Database {
         checks: Vec<crate::parser::CheckConstraintDef>,
         foreign_keys: Vec<crate::parser::ForeignKeyDef>,
         auto_increment_start: Option<u64>,
-        partition: Option<crate::parser_partition::PartitionDef>,
+        partition: Option<crate::parser::partition::PartitionDef>,
         default_charset: Option<String>,
         default_collation: Option<String>,
         column_comments: Vec<(String, String)>,
@@ -2050,7 +2050,7 @@ impl Database {
         checks: Vec<crate::parser::CheckConstraintDef>,
         foreign_keys: Vec<crate::parser::ForeignKeyDef>,
         auto_increment_start: Option<u64>,
-        partition: Option<crate::parser_partition::PartitionDef>,
+        partition: Option<crate::parser::partition::PartitionDef>,
         default_charset: Option<String>,
         default_collation: Option<String>,
         column_comments: Vec<(String, String)>,
@@ -12956,7 +12956,7 @@ impl Database {
     pub fn alter_partition(
         &self,
         table_name: &str,
-        action: crate::parser_partition::PartitionAction,
+        action: crate::parser::partition::PartitionAction,
     ) -> Result<(), QueryError> {
         self.alter_partition_with_mdl(table_name, action, None)
     }
@@ -12964,10 +12964,10 @@ impl Database {
     pub(crate) fn alter_partition_with_mdl(
         &self,
         table_name: &str,
-        action: crate::parser_partition::PartitionAction,
+        action: crate::parser::partition::PartitionAction,
         cutover: Option<(u64, Duration, bool)>,
     ) -> Result<(), QueryError> {
-        use crate::parser_partition::PartitionAction as A;
+        use crate::parser::partition::PartitionAction as A;
         // SU serializes DDL, SNW excludes writes while permitting readers.
         // Different durations keep both tickets: these modes are not a
         // total strength ordering in the MDL manager.
@@ -13049,7 +13049,7 @@ impl Database {
     fn partition_maintenance_storage_ids(
         &self,
         table_name: &str,
-        targets: &crate::parser_partition::PartitionTargets,
+        targets: &crate::parser::partition::PartitionTargets,
     ) -> Result<(std::sync::Arc<TableSchema>, Vec<u64>), QueryError> {
         let (database, table_only) = split_table_name(DEFAULT_DATABASE, table_name);
         let key = table_key(&database, &table_only);
@@ -13066,8 +13066,8 @@ impl Database {
             )
         })?;
         let storage_ids = match targets {
-            crate::parser_partition::PartitionTargets::All => part.storage_ids(),
-            crate::parser_partition::PartitionTargets::Names(names) => {
+            crate::parser::partition::PartitionTargets::All => part.storage_ids(),
+            crate::parser::partition::PartitionTargets::Names(names) => {
                 let mut out = Vec::with_capacity(names.len());
                 for name in names {
                     let storage_ids = part.storage_ids_for_name(name).ok_or_else(|| {
@@ -13095,7 +13095,7 @@ impl Database {
     fn rewrite_partition_storage_ids(
         &self,
         table_name: &str,
-        targets: &crate::parser_partition::PartitionTargets,
+        targets: &crate::parser::partition::PartitionTargets,
         analyze_after: bool,
         truncate: bool,
         cutover: Option<(u64, Duration, bool)>,
@@ -13704,7 +13704,7 @@ impl Database {
     fn add_partitions(
         &self,
         table_name: &str,
-        items: Vec<crate::parser_partition::PartitionItemDef>,
+        items: Vec<crate::parser::partition::PartitionItemDef>,
         cutover: Option<(u64, Duration, bool)>,
     ) -> Result<(), QueryError> {
         if items.is_empty() {
@@ -13839,9 +13839,9 @@ impl Database {
         let mut items = part
             .partitions
             .iter()
-            .map(|partition| crate::parser_partition::PartitionItemDef {
+            .map(|partition| crate::parser::partition::PartitionItemDef {
                 name: partition.name.clone(),
-                bounds: crate::parser_partition::PartitionBoundsDef::Hash,
+                bounds: crate::parser::partition::PartitionBoundsDef::Hash,
                 comment: partition.comment.clone(),
                 options: Default::default(),
                 subpartitions: Vec::new(),
@@ -13857,9 +13857,9 @@ impl Database {
             {
                 continue;
             }
-            items.push(crate::parser_partition::PartitionItemDef {
+            items.push(crate::parser::partition::PartitionItemDef {
                 name,
-                bounds: crate::parser_partition::PartitionBoundsDef::Hash,
+                bounds: crate::parser::partition::PartitionBoundsDef::Hash,
                 comment: String::new(),
                 options: Default::default(),
                 subpartitions: Vec::new(),
@@ -13878,7 +13878,7 @@ impl Database {
     fn repartition_table(
         &self,
         table_name: &str,
-        def: crate::parser_partition::PartitionDef,
+        def: crate::parser::partition::PartitionDef,
         cutover: Option<(u64, Duration, bool)>,
     ) -> Result<(), QueryError> {
         let (database, name) = split_table_name(DEFAULT_DATABASE, table_name);
@@ -14290,7 +14290,7 @@ impl Database {
         &self,
         table_name: &str,
         old_partitions: &[String],
-        new_partitions: Vec<crate::parser_partition::PartitionItemDef>,
+        new_partitions: Vec<crate::parser::partition::PartitionItemDef>,
         cutover: Option<(u64, Duration, bool)>,
     ) -> Result<(), QueryError> {
         if old_partitions.is_empty() {
@@ -14363,19 +14363,19 @@ impl Database {
             .flat_map(|idx| part.storage_ids_for_partition_index(*idx))
             .collect();
         // Build the new partition specs.
-        let synth_def = crate::parser_partition::PartitionDef {
+        let synth_def = crate::parser::partition::PartitionDef {
             method: match part.method {
                 crate::storage::partitioning::PartitionMethod::Range => {
-                    crate::parser_partition::PartitionMethod::Range
+                    crate::parser::partition::PartitionMethod::Range
                 }
                 crate::storage::partitioning::PartitionMethod::RangeColumns => {
-                    crate::parser_partition::PartitionMethod::RangeColumns
+                    crate::parser::partition::PartitionMethod::RangeColumns
                 }
                 crate::storage::partitioning::PartitionMethod::List => {
-                    crate::parser_partition::PartitionMethod::List
+                    crate::parser::partition::PartitionMethod::List
                 }
                 crate::storage::partitioning::PartitionMethod::ListColumns => {
-                    crate::parser_partition::PartitionMethod::ListColumns
+                    crate::parser::partition::PartitionMethod::ListColumns
                 }
                 _ => unreachable!("range/list guarded above"),
             },
@@ -14385,19 +14385,19 @@ impl Database {
             partition_count: None,
             partitions: new_partitions,
             subpartition_by: part.subpartitioning.as_ref().map(|sub| {
-                crate::parser_partition::SubpartitionByDef {
+                crate::parser::partition::SubpartitionByDef {
                     method: match sub.method {
                         crate::storage::partitioning::PartitionMethod::Hash => {
-                            crate::parser_partition::PartitionMethod::Hash
+                            crate::parser::partition::PartitionMethod::Hash
                         }
                         crate::storage::partitioning::PartitionMethod::LinearHash => {
-                            crate::parser_partition::PartitionMethod::LinearHash
+                            crate::parser::partition::PartitionMethod::LinearHash
                         }
                         crate::storage::partitioning::PartitionMethod::Key => {
-                            crate::parser_partition::PartitionMethod::Key
+                            crate::parser::partition::PartitionMethod::Key
                         }
                         crate::storage::partitioning::PartitionMethod::LinearKey => {
-                            crate::parser_partition::PartitionMethod::LinearKey
+                            crate::parser::partition::PartitionMethod::LinearKey
                         }
                         _ => unreachable!("validated HASH/KEY subpartitioning"),
                     },
@@ -15214,9 +15214,9 @@ impl Database {
 /// HASH/KEY without explicit partitions default to `PARTITIONS 1` per
 /// MySQL. Returns 0 for `None` (an unpartitioned table).
 pub(crate) fn partition_count_from_def(
-    def: Option<&crate::parser_partition::PartitionDef>,
+    def: Option<&crate::parser::partition::PartitionDef>,
 ) -> Result<usize, QueryError> {
-    use crate::parser_partition::PartitionMethod as PM;
+    use crate::parser::partition::PartitionMethod as PM;
     let Some(def) = def else { return Ok(0) };
     if def.partition_count == Some(0) {
         return Err(error(
@@ -15341,12 +15341,12 @@ pub(crate) fn partition_count_from_def(
     Ok(parent_count)
 }
 
-/// Convert the parser's [`crate::parser_partition::PartitionDef`] into
+/// Convert the parser's [`crate::parser::partition::PartitionDef`] into
 /// the persisted [`crate::storage::partitioning::PartitionInfo`].
 /// `partition_storage_ids` must have exactly the number of entries
 /// returned by [`partition_count_from_def`] for the same def.
 fn validate_partition_options(
-    def: &crate::parser_partition::PartitionOptionsDef,
+    def: &crate::parser::partition::PartitionOptionsDef,
 ) -> Result<(), QueryError> {
     let unsupported = [
         ("DATA DIRECTORY", def.data_directory.is_some()),
@@ -15376,17 +15376,17 @@ fn validate_partition_options(
 /// Valid ENGINE aliases do not change the only physical engine, so they are
 /// validated but not persisted. Every other option is rejected above.
 fn map_partition_options(
-    _def: &crate::parser_partition::PartitionOptionsDef,
+    _def: &crate::parser::partition::PartitionOptionsDef,
 ) -> crate::storage::partitioning::PartitionPhysicalOptions {
     crate::storage::partitioning::PartitionPhysicalOptions::default()
 }
 
 pub(crate) fn build_partition_info_from_def(
-    def: &crate::parser_partition::PartitionDef,
+    def: &crate::parser::partition::PartitionDef,
     table: &TableSchema,
     partition_storage_ids: &[u64],
 ) -> Result<crate::storage::partitioning::PartitionInfo, QueryError> {
-    use crate::parser_partition::{
+    use crate::parser::partition::{
         PartitionBoundsDef, PartitionLiteralDef, PartitionMethod as PMethod,
     };
     use crate::storage::partitioning::{
@@ -15921,9 +15921,9 @@ fn validate_mysql80_partition_compat(
 fn partition_def_from_info(
     part: &crate::storage::partitioning::PartitionInfo,
     partition_count: Option<u32>,
-    partitions: Vec<crate::parser_partition::PartitionItemDef>,
-) -> Result<crate::parser_partition::PartitionDef, QueryError> {
-    use crate::parser_partition::PartitionMethod as PM;
+    partitions: Vec<crate::parser::partition::PartitionItemDef>,
+) -> Result<crate::parser::partition::PartitionDef, QueryError> {
+    use crate::parser::partition::PartitionMethod as PM;
     use crate::storage::partitioning::PartitionMethod as SM;
     let method = match part.method {
         SM::Range => PM::Range,
@@ -15946,7 +15946,7 @@ fn partition_def_from_info(
             SM::List => PM::List,
             SM::ListColumns => PM::ListColumns,
         };
-        crate::parser_partition::SubpartitionByDef {
+        crate::parser::partition::SubpartitionByDef {
             method,
             expr_sql: (!sub.expr_sql.is_empty()).then(|| sub.expr_sql.clone()),
             columns: sub.columns.clone(),
@@ -15954,7 +15954,7 @@ fn partition_def_from_info(
             count: sub.count,
         }
     });
-    Ok(crate::parser_partition::PartitionDef {
+    Ok(crate::parser::partition::PartitionDef {
         method,
         expr_sql: (!part.expr_sql.is_empty()).then(|| part.expr_sql.clone()),
         columns: part.columns.clone(),

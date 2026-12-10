@@ -2483,6 +2483,43 @@ fn left_join_with_null_rejecting_where_becomes_inner() {
 }
 
 #[test]
+fn left_join_recognizes_null_rejecting_builtin_predicates() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open_test_engine(dir.path());
+    outer_join_tables(&engine);
+    let db = engine.db_for_tests();
+    for predicate in [
+        "!ISNULL(r.b_val)",
+        "DATE_FORMAT(r.b_val, '%Y-%m-%d') >= '2026-11-01'",
+        "DATE(r.b_val) IS NOT NULL",
+        "!ISNULL(r.b_val) OR DATE(r.b_val) >= DATE '2026-11-01'",
+    ] {
+        let sql =
+            format!("SELECT l.id FROM oj_a l LEFT JOIN oj_b r ON l.id = r.id WHERE {predicate}");
+        assert_eq!(
+            normalized_select(db, &sql).joins[0].join_type,
+            JoinType::Inner,
+            "{sql}"
+        );
+    }
+    for predicate in [
+        "ISNULL(r.b_val)",
+        "!ISNULL(r.b_val) OR l.a_val > 0",
+        "DATE_FORMAT(r.b_val, l.a_val / 0) >= '2026-11-01'",
+        "DATE(r.b_val) <=> NULL",
+        "!ISNULL(COALESCE(r.b_val, 0))",
+    ] {
+        let sql =
+            format!("SELECT l.id FROM oj_a l LEFT JOIN oj_b r ON l.id = r.id WHERE {predicate}");
+        assert_eq!(
+            normalized_select(db, &sql).joins[0].join_type,
+            JoinType::Left,
+            "{sql}"
+        );
+    }
+}
+
+#[test]
 fn left_join_without_null_rejecting_where_stays_left() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());

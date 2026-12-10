@@ -703,9 +703,9 @@ impl Database {
     pub(crate) fn partition_action_online_supported(
         &self,
         table_name: &str,
-        action: &crate::parser_partition::PartitionAction,
+        action: &crate::parser::partition::PartitionAction,
     ) -> Result<bool, QueryError> {
-        use crate::parser_partition::PartitionAction as A;
+        use crate::parser::partition::PartitionAction as A;
         if let A::ExchangePartition { table, .. } = action {
             let source = self.table(table_name)?;
             let (database, name) = split_table_name(&source.database, table);
@@ -752,9 +752,9 @@ impl Database {
 
     pub(crate) fn partition_action_shared_build_supported(
         &self,
-        action: &crate::parser_partition::PartitionAction,
+        action: &crate::parser::partition::PartitionAction,
     ) -> bool {
-        use crate::parser_partition::PartitionAction as A;
+        use crate::parser::partition::PartitionAction as A;
         match action {
             A::AddPartitions(_)
             | A::RebuildPartitions(_)

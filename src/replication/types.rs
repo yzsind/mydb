@@ -249,7 +249,7 @@ impl ReplicationStatus {
             .map(|(name, column_type)| Column {
                 source: Default::default(),
                 name: if LEGACY {
-                    crate::replication_columns::legacy_replica_column_alias(name).unwrap_or(name)
+                    crate::replication::columns::legacy_replica_column_alias(name).unwrap_or(name)
                 } else {
                     name
                 }

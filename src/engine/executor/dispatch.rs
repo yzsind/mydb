@@ -154,9 +154,9 @@ fn build_index_key_expressions(
 /// DROP/TRUNCATE/ANALYZE/CHECK/OPTIMIZE/REPAIR/REBUILD/EXCHANGE work
 /// at partition-file granularity and are INPLACE.
 fn algorithm_for_partition_action(
-    action: &crate::parser_partition::PartitionAction,
+    action: &crate::parser::partition::PartitionAction,
 ) -> AlterAlgorithm {
-    use crate::parser_partition::PartitionAction as PA;
+    use crate::parser::partition::PartitionAction as PA;
     match action {
         PA::CoalescePartitions(_)
         | PA::ReorganizePartitions { .. }
@@ -3988,7 +3988,7 @@ fn auth_statement_privileges(
                 }
             }
             for action in &stmt.partition_actions {
-                if let crate::parser_partition::PartitionAction::ExchangePartition {
+                if let crate::parser::partition::PartitionAction::ExchangePartition {
                     table: target,
                     ..
                 } = action
@@ -8918,7 +8918,7 @@ pub(super) fn execute_qualified_statement(
                 None
             };
             for action in &stmt.partition_actions {
-                if let crate::parser_partition::PartitionAction::ExchangePartition {
+                if let crate::parser::partition::PartitionAction::ExchangePartition {
                     table, ..
                 } = action
                 {
@@ -9041,22 +9041,22 @@ pub(super) fn execute_qualified_statement(
                     && stmt.partition_actions.iter().all(|action| {
                         matches!(
                             action,
-                            crate::parser_partition::PartitionAction::AddPartitions(_)
-                                | crate::parser_partition::PartitionAction::DropPartitions(_)
-                                | crate::parser_partition::PartitionAction::TruncatePartitions(_)
-                                | crate::parser_partition::PartitionAction::AnalyzePartitions(_)
-                                | crate::parser_partition::PartitionAction::CheckPartitions(_)
-                                | crate::parser_partition::PartitionAction::ExchangePartition { .. }
+                            crate::parser::partition::PartitionAction::AddPartitions(_)
+                                | crate::parser::partition::PartitionAction::DropPartitions(_)
+                                | crate::parser::partition::PartitionAction::TruncatePartitions(_)
+                                | crate::parser::partition::PartitionAction::AnalyzePartitions(_)
+                                | crate::parser::partition::PartitionAction::CheckPartitions(_)
+                                | crate::parser::partition::PartitionAction::ExchangePartition { .. }
                         ) || crate::storage::partition_reorg_streaming_enabled()
                             && matches!(action,
-                        crate::parser_partition::PartitionAction::RebuildPartitions(_)
-                        | crate::parser_partition::PartitionAction::OptimizePartitions(_)
-                        | crate::parser_partition::PartitionAction::RepairPartitions(_)
-                        | crate::parser_partition::PartitionAction::ReorganizePartitions { .. }
-                        | crate::parser_partition::PartitionAction::AddPartitionCount(_)
-                        | crate::parser_partition::PartitionAction::CoalescePartitions(_)
-                        | crate::parser_partition::PartitionAction::PartitionBy(_)
-                        | crate::parser_partition::PartitionAction::RemovePartitioning)
+                        crate::parser::partition::PartitionAction::RebuildPartitions(_)
+                        | crate::parser::partition::PartitionAction::OptimizePartitions(_)
+                        | crate::parser::partition::PartitionAction::RepairPartitions(_)
+                        | crate::parser::partition::PartitionAction::ReorganizePartitions { .. }
+                        | crate::parser::partition::PartitionAction::AddPartitionCount(_)
+                        | crate::parser::partition::PartitionAction::CoalescePartitions(_)
+                        | crate::parser::partition::PartitionAction::PartitionBy(_)
+                        | crate::parser::partition::PartitionAction::RemovePartitioning)
                     });
             let index_metadata_only = stmt.partition_actions.is_empty()
                 && stmt.actions.iter().all(|action| {
@@ -9867,7 +9867,7 @@ pub(super) fn execute_qualified_statement(
             // by the plan before any regular action was executed.
             let mut maintenance_rows: Vec<Vec<Value>> = Vec::new();
             for action in stmt.partition_actions {
-                use crate::parser_partition::PartitionAction as PA;
+                use crate::parser::partition::PartitionAction as PA;
                 // ANALYZE/CHECK/OPTIMIZE/REPAIR answer with the MySQL
                 // maintenance result set (Table/Op/Msg_type/Msg_text);
                 // everything else stays a plain OK.
@@ -10313,7 +10313,7 @@ pub(super) fn execute_qualified_statement(
                 let table = qualify_table_name(session, &tables[0]);
                 let result = db.alter_partition(
                     &table,
-                    crate::parser_partition::PartitionAction::AnalyzePartitions(targets),
+                    crate::parser::partition::PartitionAction::AnalyzePartitions(targets),
                 );
                 let (msg_type, msg_text) = match result {
                     Ok(()) => ("status", "OK".to_string()),

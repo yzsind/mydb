@@ -1138,6 +1138,10 @@ fn write_4_digit_ascii(buf: &mut [u8], v: u32) {
 
 pub(crate) fn write_date_canonical(days: i32, buf: &mut [u8; 32]) -> &[u8] {
     let (y, m, d) = date_components(days);
+    write_ymd_canonical(y, m, d, buf)
+}
+
+pub(crate) fn write_ymd_canonical(y: u32, m: u32, d: u32, buf: &mut [u8; 32]) -> &[u8] {
     write_4_digit_ascii(&mut buf[0..4], y);
     buf[4] = b'-';
     write_2_digit_ascii(&mut buf[5..7], m);

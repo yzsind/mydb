@@ -61,7 +61,7 @@ use crate::engine::executor::select::bloom::{BloomFilter, ExactIntKeySet};
 use crate::engine::expr_program::expr_semantically_eq;
 use crate::parser::{
     BinaryOp, Expr, GroupByModifier, IndexHint, IndexHintScope, IndexHintType, JoinType,
-    LimitValue, OrderBy, QuantifiedComparisonRight, QueryHint, Select, SelectItem, SetOp,
+    LimitValue, Literal, OrderBy, QuantifiedComparisonRight, QueryHint, Select, SelectItem, SetOp,
     SetOperation, SubQuery, TableRef, UnaryOp,
 };
 use crate::storage::{
@@ -17228,6 +17228,26 @@ fn index_access_candidates(
     let mut in_values_by_expr = HashMap::new();
     let mut multi_valued_values_by_expr = HashMap::new();
     collect_index_constraints(table, expr, &mut eq_values, &mut ranges);
+    for conjunct in expr_conjuncts(expr) {
+        let Some(bounds) = index_bounds::calendar_day_bounds(table, conjunct) else {
+            continue;
+        };
+        // Tagged values and the zero sentinel sort before valid calendar
+        // dates in the B-tree. An upper bound retains all of them, leaving
+        // special-value semantics and diagnostics to the original filter.
+        if let Some((high, inclusive)) = bounds.high {
+            let key = normalize_expr_column(&bounds.column.name);
+            let range = ranges.entry(key).or_insert_with(|| ColumnRange {
+                low: None,
+                high: None,
+                like_prefix: None,
+                like_param: None,
+            });
+            if range.high.is_none() {
+                range.high = Some((PlanConstraintValue::Concrete(high), inclusive));
+            }
+        }
+    }
     // OR-domain implications are access-path metadata only. Adding them to
     // the table filter itself would make the cardinality estimator multiply
     // an implication by its source predicate and can distort later join
@@ -17765,7 +17785,51 @@ fn build_index_merge_node(
             }
         }
         _ => {
-            index_merge_leaf_from_expr(ctx, table, expr, hints, total_rows, table_pages, row_width)
+            let ordinary = index_merge_leaf_from_expr(
+                ctx,
+                table,
+                expr,
+                hints,
+                total_rows,
+                table_pages,
+                row_width,
+            );
+            let split = sort_union_allowed
+                .then(|| index_bounds::calendar_day_bounds(table, expr)?.btree_split())
+                .flatten();
+            let Some((calendar, specials)) = split else {
+                return ordinary;
+            };
+            let leaf = |term| {
+                index_merge_leaf_from_expr(
+                    ctx,
+                    table,
+                    term,
+                    hints,
+                    total_rows,
+                    table_pages,
+                    row_width,
+                )
+            };
+            let (Some(calendar), Some(specials)) = (leaf(&calendar), leaf(&specials)) else {
+                return ordinary;
+            };
+            let rows = (calendar.rows + specials.rows).min(total_rows.max(1.0));
+            let cost = calendar.cost + specials.cost + rows.max(1.0);
+            if ordinary
+                .as_ref()
+                .is_some_and(|candidate| candidate.cost <= cost)
+            {
+                return ordinary;
+            }
+            Some(CostedIndexMergeNode {
+                node: IndexMergeNode::Union {
+                    children: vec![calendar.node, specials.node],
+                    sort_union: true,
+                },
+                rows,
+                cost,
+            })
         }
     }
 }
@@ -27209,86 +27273,120 @@ fn convert_outer_joins_one_level(db: &Database, select: &mut Select) {
     let Some(base) = select.from.first() else {
         return;
     };
-    let mut plan_tables: Vec<Option<PlanTable>> = Vec::with_capacity(select.joins.len() + 1);
-    plan_tables.push(plan_table(db, base).ok());
+    let mut plan_tables = Vec::with_capacity(select.joins.len() + 1);
+    let resolve =
+        |table: &TableRef, derived: bool| (!derived).then(|| plan_table(db, table).ok()).flatten();
+    plan_tables.push((base, resolve(base, select.derived.is_some())));
     for join in &select.joins {
-        plan_tables.push(plan_table(db, &join.table).ok());
+        plan_tables.push((&join.table, resolve(&join.table, join.derived.is_some())));
     }
 
-    for idx in 0..select.joins.len() {
-        let right_pos = idx + 1;
-        let left_positions: Vec<usize> = (0..=idx).collect();
-        match select.joins[idx].join_type {
-            JoinType::Left => {
-                if null_side_rejected(&where_conjuncts, &plan_tables, &[right_pos]) {
-                    select.joins[idx].join_type = JoinType::Inner;
+    let join_types = select
+        .joins
+        .iter()
+        .enumerate()
+        .map(|(idx, join)| {
+            let right_pos = idx + 1;
+            match join.join_type {
+                JoinType::Left
+                    if null_side_rejected(&where_conjuncts, &plan_tables, &[right_pos]) =>
+                {
+                    JoinType::Inner
                 }
-            }
-            JoinType::Right => {
-                if null_side_rejected(&where_conjuncts, &plan_tables, &left_positions) {
-                    select.joins[idx].join_type = JoinType::Inner;
+                JoinType::Right => {
+                    let left_positions: Vec<_> = (0..=idx).collect();
+                    if null_side_rejected(&where_conjuncts, &plan_tables, &left_positions) {
+                        JoinType::Inner
+                    } else {
+                        JoinType::Right
+                    }
                 }
+                JoinType::Full => {
+                    let left_positions: Vec<_> = (0..=idx).collect();
+                    let reject_right =
+                        null_side_rejected(&where_conjuncts, &plan_tables, &[right_pos]);
+                    let reject_left =
+                        null_side_rejected(&where_conjuncts, &plan_tables, &left_positions);
+                    match (reject_left, reject_right) {
+                        (true, true) => JoinType::Inner,
+                        (true, false) => JoinType::Left,
+                        (false, true) => JoinType::Right,
+                        (false, false) => JoinType::Full,
+                    }
+                }
+                join_type => join_type,
             }
-            JoinType::Full => {
-                let reject_right = null_side_rejected(&where_conjuncts, &plan_tables, &[right_pos]);
-                let reject_left =
-                    null_side_rejected(&where_conjuncts, &plan_tables, &left_positions);
-                select.joins[idx].join_type = match (reject_left, reject_right) {
-                    (true, true) => JoinType::Inner,
-                    // Only left side filtered → right-only rows gone → keep
-                    // matched + left-only = LEFT JOIN.
-                    (true, false) => JoinType::Left,
-                    // Only right side filtered → left-only rows gone → keep
-                    // matched + right-only = RIGHT JOIN.
-                    (false, true) => JoinType::Right,
-                    (false, false) => JoinType::Full,
-                };
-            }
-            _ => {}
-        }
+        })
+        .collect::<smallvec::SmallVec<[_; 8]>>();
+    for (join, join_type) in select.joins.iter_mut().zip(join_types) {
+        join.join_type = join_type;
     }
 }
 
 /// True if any WHERE conjunct is null-rejecting for the null-extended side
-/// identified by `null_positions` (positions into `plan_tables`). Returns
-/// false if any null-side position is unresolved (derived/CTE), so the join
-/// is conservatively left untouched.
+/// identified by `null_positions` (positions into `plan_tables`). Unresolved
+/// sources still participate in ambiguity checks until their columns are known.
 fn null_side_rejected(
     conjuncts: &[Expr],
-    plan_tables: &[Option<PlanTable>],
+    plan_tables: &[(&TableRef, Option<PlanTable>)],
     null_positions: &[usize],
 ) -> bool {
-    let mut null_tables: Vec<&PlanTable> = Vec::with_capacity(null_positions.len());
-    for &pos in null_positions {
-        match plan_tables.get(pos).and_then(|t| t.as_ref()) {
-            Some(t) => null_tables.push(t),
-            None => return false,
-        }
-    }
-    let other_tables: Vec<&PlanTable> = plan_tables
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| !null_positions.contains(i))
-        .filter_map(|(_, t)| t.as_ref())
-        .collect();
+    let null_column = |expr: &Expr| {
+        let (database, qualifier, column) = match expr {
+            Expr::Identifier(column) => (None, None, column.as_str()),
+            Expr::CompoundIdentifier(parts) => match parts.as_slice() {
+                [qualifier, column] => (None, Some(qualifier.as_str()), column.as_str()),
+                [database, qualifier, column] => (
+                    Some(database.as_str()),
+                    Some(qualifier.as_str()),
+                    column.as_str(),
+                ),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let mut sources = plan_tables
+            .iter()
+            .enumerate()
+            .filter(|(_, (source, table))| {
+                let name = source
+                    .alias
+                    .as_deref()
+                    .unwrap_or_else(|| source.name.rsplit('.').next().unwrap_or(&source.name));
+                qualifier.is_none_or(|qualifier| name.eq_ignore_ascii_case(qualifier))
+                    && database.is_none_or(|database| {
+                        source.alias.is_none()
+                            && table.as_ref().is_none_or(|table| {
+                                table.schema.database.eq_ignore_ascii_case(database)
+                            })
+                    })
+                    && table
+                        .as_ref()
+                        .is_none_or(|table| table_has_column(table, column))
+            });
+        let Some((position, (_, Some(_)))) = sources.next() else {
+            return false;
+        };
+        sources.next().is_none() && null_positions.contains(&position)
+    };
     conjuncts
         .iter()
-        .any(|c| conjunct_rejects_nulls(c, &null_tables, &other_tables))
+        .any(|c| conjunct_rejects_nulls(c, &null_column))
 }
 
 /// True if WHERE conjunct `c` is guaranteed to be FALSE/UNKNOWN whenever every
 /// column of the `null_tables` is NULL (i.e. null-rejecting on that side).
 /// Conservative: only forms whose null-intolerance is provable are accepted.
-fn conjunct_rejects_nulls(c: &Expr, null_tables: &[&PlanTable], others: &[&PlanTable]) -> bool {
+fn conjunct_rejects_nulls(c: &Expr, null_column: &impl Fn(&Expr) -> bool) -> bool {
     match c {
         Expr::Binary { left, op, right } => match op {
             BinaryOp::And => {
-                conjunct_rejects_nulls(left, null_tables, others)
-                    || conjunct_rejects_nulls(right, null_tables, others)
+                conjunct_rejects_nulls(left, null_column)
+                    || conjunct_rejects_nulls(right, null_column)
             }
             BinaryOp::Or => {
-                conjunct_rejects_nulls(left, null_tables, others)
-                    && conjunct_rejects_nulls(right, null_tables, others)
+                conjunct_rejects_nulls(left, null_column)
+                    && conjunct_rejects_nulls(right, null_column)
             }
             // Standard comparisons are NULL when an operand is NULL, so a
             // strict-null column reference on either side rejects. NullSafeEq
@@ -27299,61 +27397,73 @@ fn conjunct_rejects_nulls(c: &Expr, null_tables: &[&PlanTable], others: &[&PlanT
             | BinaryOp::LtEq
             | BinaryOp::Gt
             | BinaryOp::GtEq => {
-                strict_null_on(left, null_tables, others)
-                    || strict_null_on(right, null_tables, others)
+                null_column(left)
+                    || null_column(right)
+                    || (null_rejection_safe_operand(right) && strict_null_on(left, null_column))
+                    || (null_rejection_safe_operand(left) && strict_null_on(right, null_column))
             }
             _ => false,
         },
-        Expr::IsNotNull(e) => strict_null_on(e, null_tables, others),
+        Expr::IsNotNull(e) => strict_null_on(e, null_column),
+        Expr::Unary {
+            op: UnaryOp::Not,
+            expr,
+        } => {
+            matches!(expr.as_ref(), Expr::Function { name, args, distinct: false, .. }
+                if name.eq_ignore_ascii_case("ISNULL")
+                    && args.len() == 1
+                    && strict_null_on(&args[0], null_column))
+        }
         Expr::InList {
             expr,
             negated: false,
             ..
-        } => strict_null_on(expr, null_tables, others),
+        } => null_column(expr),
         Expr::Between {
             expr,
             negated: false,
             ..
-        } => strict_null_on(expr, null_tables, others),
+        } => null_column(expr),
         Expr::Like {
             expr,
             negated: false,
             ..
-        } => strict_null_on(expr, null_tables, others),
+        } => null_column(expr),
         _ => false,
     }
 }
 
-/// True if `e` is a bare column reference that resolves to one of `null_tables`
-/// — i.e. it is guaranteed NULL when that side is null-extended. Does not
-/// descend through functions/arithmetic (e.g. `COALESCE(col, 0)` is NOT
-/// strict-null), so the analysis never produces a false positive.
-fn strict_null_on(e: &Expr, null_tables: &[&PlanTable], others: &[&PlanTable]) -> bool {
+fn null_rejection_safe_operand(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Identifier(_)
+            | Expr::CompoundIdentifier(_)
+            | Expr::Literal(_)
+            | Expr::BoundValue(_)
+            | Expr::Placeholder(_)
+    ) || index_bounds::typed_calendar_day(expr).is_some()
+}
+
+/// Prove NULL propagation for a bound column or a builtin applied to it.
+/// DATE_FORMAT evaluates both arguments in the interpreter, so the format
+/// must be a literal whose evaluation cannot emit a warning or error.
+fn strict_null_on(e: &Expr, null_column: &impl Fn(&Expr) -> bool) -> bool {
     match e {
-        Expr::Identifier(name) => {
-            let in_null = null_tables.iter().any(|t| table_has_column(t, name));
-            if !in_null {
-                return false;
+        Expr::Function {
+            name,
+            args,
+            distinct: false,
+            ..
+        } => match args.as_slice() {
+            [column] if name.eq_ignore_ascii_case("DATE") => null_column(column),
+            [column, Expr::Literal(Literal::String(_))]
+                if name.eq_ignore_ascii_case("DATE_FORMAT") =>
+            {
+                null_column(column)
             }
-            // Disambiguate: an unqualified name that also exists on a
-            // preserved-side table could bind there instead — too risky.
-            let in_other = others.iter().any(|t| table_has_column(t, name));
-            !in_other
-        }
-        Expr::CompoundIdentifier(parts) => {
-            let Some(col) = parts.last() else {
-                return false;
-            };
-            if parts.len() < 2 {
-                return false;
-            }
-            let qualifier = parts[parts.len() - 2].as_str();
-            null_tables.iter().any(|t| {
-                matches_table(qualifier, &t.schema.name, t.alias.as_deref())
-                    && table_has_column(t, col)
-            })
-        }
-        _ => false,
+            _ => false,
+        },
+        _ => null_column(e),
     }
 }
 

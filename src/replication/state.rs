@@ -49,7 +49,7 @@ pub fn is_replication_admin_sql(sql: &str) -> bool {
         return false;
     }
     if &head_buf[..head_len] == b"SHOW" {
-        return crate::replication_sql::ReplicationShow::classify(sql).is_some();
+        return crate::replication::sql::ReplicationShow::classify(sql).is_some();
     }
     let upper = sql.trim().trim_end_matches(';').trim().to_ascii_uppercase();
     upper.starts_with("CHANGE REPLICATION SOURCE TO")

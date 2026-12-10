@@ -2,11 +2,11 @@ use crate::gtid::{
     append_gtid, format_gtid_interval_map, gtid_set_contains, parse_gtid_interval_map,
 };
 #[cfg(test)]
-use crate::replication_sql::extract_quoted_string;
-use crate::replication_sql::{
+use crate::replication::sql::extract_quoted_string;
+use crate::replication::sql::{
     parse_show_relaylog_events_clause, show_relaylog_events_columns, ReplicationShow,
 };
-pub use crate::replication_types::{
+pub use crate::replication::types::{
     ReplThreadError, ReplicationChannelConfig, ReplicationSslMode, ReplicationStatus,
 };
 use crate::util::thread_spawn::{self as thread, JoinHandle};
@@ -37,7 +37,10 @@ use crate::storage::{
 use crate::types::{QueryError, Value};
 use crate::util::logging::log_message;
 
+pub mod columns;
 mod private_metadata;
+pub(crate) mod sql;
+mod types;
 use private_metadata::ChannelDirectory;
 
 const SOURCE_RECEIVE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -52,10 +55,10 @@ const DEFAULT_APPLY_BATCH_TXNS: u64 = 16;
 const DEFAULT_APPLY_BATCH_BYTES: u64 = 4 * 1024 * 1024;
 
 static GLOBAL_MANAGER: OnceLock<Arc<ReplicationManager>> = OnceLock::new();
-include!("replication_state.rs");
-include!("replication_apply_state.rs");
+include!("replication/state.rs");
+include!("replication/apply_state.rs");
 #[cfg(feature = "fuzzing")]
-include!("replication_fuzz.rs");
+include!("replication/fuzz.rs");
 
 thread_local! {
     /// Set for the duration of crash-recovery relay replay so apply is
@@ -7354,10 +7357,7 @@ fn strip_ctas_start_txn(sql: &str) -> Option<String> {
     // any run of whitespace between the two words)?
     let suffix = "START TRANSACTION";
     let sfx_len = suffix.len();
-    if upper.len() < sfx_len {
-        return None;
-    }
-    if !upper[upper.len() - sfx_len..].eq_ignore_ascii_case(suffix) {
+    if !upper.ends_with(suffix) {
         return None;
     }
     // Snip out the suffix (using the original SQL's byte length up to the
@@ -8258,11 +8258,25 @@ fn io_error(action: &str, err: std::io::Error) -> QueryError {
 }
 
 #[cfg(all(test, unix))]
-#[path = "replication_auth_security_tests.rs"]
 mod auth_security_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn strip_ctas_start_txn_handles_multibyte_tail_without_marker() {
+        let sql = "CREATE TABLE `t` (`c` varchar(20) COMMENT '车牌头，如 赣A')";
+        assert_eq!(super::strip_ctas_start_txn(sql), None);
+    }
+
+    #[test]
+    fn strip_ctas_start_txn_removes_marker_after_multibyte_comment() {
+        let sql = "CREATE TABLE t AS SELECT '赣A' AS c START TRANSACTION";
+        assert_eq!(
+            super::strip_ctas_start_txn(sql).as_deref(),
+            Some("CREATE TABLE t AS SELECT '赣A' AS c")
+        );
+    }
+
     #[test]
     #[cfg(unix)]
     fn audit_five_replication_credentials_are_private() {
@@ -12448,8 +12462,8 @@ mod tests {
         out.extend(body);
         out
     }
-    include!("replication_audit_1028_tests.rs");
-    include!("replication_audit_1128_tests.rs");
+    include!("replication/audit_1028_tests.rs");
+    include!("replication/audit_1128_tests.rs");
 }
 
 fn poisoned_lock(message: &str) -> QueryError {
