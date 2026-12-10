@@ -1324,6 +1324,7 @@ fn parallel_finalize_stream(
         let params = params.clone();
         let cancel_token = cancel_token.clone();
         workers.push(crate::util::thread_spawn::spawn(move || {
+            let _heap_reclaim = crate::engine::memory_reclaimer::LocalHeapReclaimOnDrop::new();
             let _cancel_guard = cancel_token.map(crate::engine::cancel::enter);
             let _vector_mode = crate::engine::executor::vec::config::enter_mode(vector_mode);
             let run = || -> Result<(), QueryError> {
