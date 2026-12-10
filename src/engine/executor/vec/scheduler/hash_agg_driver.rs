@@ -327,20 +327,20 @@ fn dense_group_worker_count(
     workers
 }
 
-fn run_parallel_hash_agg_workers<PrepareBatch>(
+fn run_parallel_hash_agg_workers(
     stream: &mut dyn BatchOperator,
     initial: Vec<Batch>,
     group_columns: &[usize],
     aggs: &[AggregateSpec],
     worker_count: usize,
     spill_context: Option<&ParallelSpillContext>,
-    prepare_batch: PrepareBatch,
+    prepare_batch: Arc<
+        dyn Fn(Batch, &mut dyn FnMut(Batch) -> Result<(), QueryError>) -> Result<(), QueryError>
+            + Send
+            + Sync,
+    >,
     messages: ParallelWorkerMessages,
-) -> Result<Vec<HashAggSink>, QueryError>
-where
-    PrepareBatch:
-        Fn(Batch, &mut dyn FnMut(Batch) -> Result<(), QueryError>) -> Result<(), QueryError> + Sync,
-{
+) -> Result<Vec<HashAggSink>, QueryError> {
     debug_assert!(worker_count > 1);
     debug_assert!(!initial.is_empty());
     let worker_count = dense_group_worker_count(
@@ -367,25 +367,26 @@ where
     let vector_mode = crate::engine::executor::vec::config::effective_mode();
     let spill_context = spill_context.cloned();
 
-    crate::util::thread_spawn::scope(|scope| -> Result<Vec<HashAggSink>, QueryError> {
-        let mut handles = Vec::with_capacity(worker_count);
+    let (result_tx, result_rx) = std::sync::mpsc::channel();
+    {
         let progress = crate::engine::cancel::enter_work("aggregate", "rows_consumed", None);
         for receiver in receivers {
             let groups = group_columns.to_vec();
             let worker_aggs = aggs.to_vec();
             let token = cancel_token.clone();
-            let session_info = &session_info;
+            let session_info = session_info.clone();
             let spill = spill_context.clone();
             let abort = Arc::clone(&abort);
-            let prepare_batch = &prepare_batch;
+            let prepare_batch = Arc::clone(&prepare_batch);
             let params = params_snapshot.clone();
             let mut meter = progress.as_ref().map(|progress| progress.worker_meter());
-            handles.push(scope.spawn(move || {
+            let result_tx = result_tx.clone();
+            crate::util::persistent_pool::spawn(move || {
                 let mut abort_guard = WorkerAbortGuard::new(abort);
                 let _cancel_guard = token.map(crate::engine::cancel::enter);
                 let _vector_mode = crate::engine::executor::vec::config::enter_mode(vector_mode);
-                let result =
-                    crate::engine::expr::with_session_expr_info_option(session_info, || {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::engine::expr::with_session_expr_info_option(&session_info, || {
                         let run = || {
                             let mut sink = HashAggSink {
                                 agg: make_parallel_worker_agg(groups, worker_aggs, spill.as_ref()),
@@ -414,13 +415,22 @@ where
                             Some(params) => params.run(run_with_budget),
                             None => run_with_budget(),
                         }
-                    });
+                    })
+                }));
+                let result = match outcome {
+                    Ok(result) => result,
+                    Err(_) => Err(crate::storage::error(
+                        crate::error::catalog::ER_UNKNOWN_ERROR,
+                        messages.worker_panicked,
+                    )),
+                };
                 if result.is_ok() {
                     abort_guard.complete();
                 }
-                result
-            }));
+                let _ = result_tx.send(result);
+            });
         }
+        drop(result_tx);
 
         let produce = (|| -> Result<(), QueryError> {
             let mut next_worker = 0usize;
@@ -439,19 +449,11 @@ where
 
         let mut sinks = Vec::with_capacity(worker_count);
         let mut worker_error = None;
-        for handle in handles {
-            match handle.join() {
-                Ok(Ok(sink)) => sinks.push(sink),
-                Ok(Err(error)) => {
+        for result in result_rx.iter().take(worker_count) {
+            match result {
+                Ok(sink) => sinks.push(sink),
+                Err(error) => {
                     worker_error.get_or_insert(error);
-                }
-                Err(_) => {
-                    worker_error.get_or_insert_with(|| {
-                        crate::storage::error(
-                            crate::error::catalog::ER_UNKNOWN_ERROR,
-                            messages.worker_panicked,
-                        )
-                    });
                 }
             }
         }
@@ -460,7 +462,7 @@ where
         }
         produce?;
         Ok(sinks)
-    })
+    }
 }
 
 struct ParallelWorkerPartials {
@@ -635,7 +637,9 @@ pub(crate) fn run_rollup_finest_compact_parallel(
         &aggs,
         worker_count,
         spill_context.as_ref(),
-        |batch, consume| consume(batch),
+        Arc::new(
+            |batch: Batch, consume: &mut dyn FnMut(Batch) -> Result<(), QueryError>| consume(batch),
+        ),
         ROLLUP_WORKER_MESSAGES,
     )?;
     if sinks.is_empty() {
@@ -644,51 +648,65 @@ pub(crate) fn run_rollup_finest_compact_parallel(
     // Keep shared spill files partitioned until finalization. The old path
     // replayed every partition on the coordinator, then hashed all snapshots
     // again serially despite having selected a parallel aggregate.
-    let mut resident_context = spill_context.clone();
-    if let Some(context) = resident_context.as_mut() {
-        context.shared_spill = None;
-    }
-    let mut worker_output = take_parallel_worker_partials(&mut sinks, resident_context.as_ref())?;
-    let mut metrics = worker_output.metrics;
-    let shared = spill_context
-        .as_ref()
-        .and_then(|context| context.shared_spill.as_ref());
-    if let Some(shared) = shared {
-        metrics.spill_partitions = shared.written_partition_count() as u64;
-        metrics.did_spill |= metrics.spill_partitions > 0;
-    }
-    if crate::util::env::var_os("WB_DEBUG_COMPACT_ROLLUP").is_some() {
-        eprintln!(
-            "compact ROLLUP handoff: enabled={allow_compact}, spilled={}",
-            metrics.did_spill
-        );
-    }
-    if allow_compact && !metrics.did_spill {
-        if let Some(compact) =
-            vec_hash_agg::try_compact_rollup(&mut worker_output.partitions, &collations, &aggs)?
-        {
-            return Ok(Some(RollupFinestResult {
-                buckets: Vec::new(),
-                metrics,
-                compact: Some(compact),
-            }));
+    let finalized = crate::util::persistent_pool::run(move || {
+        let mut sinks = sinks;
+        let mut resident_context = spill_context.clone();
+        if let Some(context) = resident_context.as_mut() {
+            // A single fallback operator must replay its own private files during
+            // `finalize`; the shared coordinator is consumed only by the true
+            // multi-worker merge path below.
+            context.shared_spill = None;
         }
-    }
-    let buckets = merge_rollup_partitions(
-        worker_output.partitions,
-        &aggs,
-        worker_count,
-        spill_context.as_ref(),
-    )?;
-    Ok(if buckets.is_empty() {
-        None
-    } else {
-        Some(RollupFinestResult {
-            buckets,
-            metrics,
-            compact: None,
+        let mut worker_output =
+            take_parallel_worker_partials(&mut sinks, resident_context.as_ref())?;
+        let mut metrics = worker_output.metrics;
+        let shared = spill_context
+            .as_ref()
+            .and_then(|context| context.shared_spill.as_ref());
+        if let Some(shared) = shared {
+            metrics.spill_partitions = shared.written_partition_count() as u64;
+            metrics.did_spill |= metrics.spill_partitions > 0;
+        }
+        if crate::util::env::var_os("WB_DEBUG_COMPACT_ROLLUP").is_some() {
+            eprintln!(
+                "compact ROLLUP handoff: enabled={allow_compact}, spilled={}",
+                metrics.did_spill
+            );
+        }
+        if allow_compact && !metrics.did_spill {
+            if let Some(compact) =
+                vec_hash_agg::try_compact_rollup(&mut worker_output.partitions, &collations, &aggs)?
+            {
+                return Ok(Some(RollupFinestResult {
+                    buckets: Vec::new(),
+                    metrics,
+                    compact: Some(compact),
+                }));
+            }
+        }
+        let buckets = merge_rollup_partitions(
+            worker_output.partitions,
+            &aggs,
+            worker_count,
+            spill_context.as_ref(),
+        )?;
+        Ok(if buckets.is_empty() {
+            None
+        } else {
+            Some(RollupFinestResult {
+                buckets,
+                metrics,
+                compact: None,
+            })
         })
     })
+    .ok_or_else(|| {
+        crate::storage::error(
+            crate::error::catalog::ER_UNKNOWN_ERROR,
+            "ROLLUP finalization worker panicked",
+        )
+    })??;
+    Ok(finalized)
 }
 
 /// Bounded parallel replay/merge, retaining partition order and each worker's
@@ -723,62 +741,76 @@ fn merge_rollup_partitions(
     let params = crate::engine::params::snapshot_current_context();
     let cancellation = crate::engine::cancel::current_token();
     let mode = crate::engine::executor::vec::config::effective_mode();
-    let merged = crate::util::thread_spawn::scope(|scope| {
-        let handles = jobs
-            .into_iter()
-            .map(|jobs| {
-                let session = &session;
-                let params = params.clone();
-                let cancellation = cancellation.clone();
-                scope.spawn(move || {
-                    let _cancel = cancellation.map(crate::engine::cancel::enter);
-                    let _mode = crate::engine::executor::vec::config::enter_mode(mode);
-                    let run = || -> Result<Vec<_>, QueryError> {
-                        let mut output = Vec::with_capacity(jobs.len());
-                        for (partition, mut parts) in jobs {
-                            crate::engine::cancel::check_cancelled()?;
-                            if let Some(shared) =
-                                spill.and_then(|context| context.shared_spill.as_ref())
-                            {
-                                parts.push(vec![shared.partition_snapshot(partition)?]);
-                            }
-                            output.push((
-                                partition,
-                                vec_hash_agg::merge_worker_partition_snapshots_into_buckets(
-                                    parts, aggs,
-                                ),
-                            ));
+    let spill = spill.cloned();
+    let aggs = aggs.to_vec();
+    let worker_count = jobs.len();
+    let (result_tx, result_rx) = std::sync::mpsc::channel();
+    for jobs in jobs {
+        let session = session.clone();
+        let params = params.clone();
+        let cancellation = cancellation.clone();
+        let spill = spill.clone();
+        let aggs = aggs.clone();
+        let result_tx = result_tx.clone();
+        crate::util::persistent_pool::spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _cancel = cancellation.map(crate::engine::cancel::enter);
+                let _mode = crate::engine::executor::vec::config::enter_mode(mode);
+                let run = || -> Result<Vec<_>, QueryError> {
+                    let mut output = Vec::with_capacity(jobs.len());
+                    for (partition, mut parts) in jobs {
+                        crate::engine::cancel::check_cancelled()?;
+                        if let Some(shared) = spill
+                            .as_ref()
+                            .and_then(|context| context.shared_spill.as_ref())
+                        {
+                            parts.push(vec![shared.partition_snapshot(partition)?]);
                         }
-                        Ok(output)
-                    };
-                    let budgeted = || match spill {
-                        Some(context) => crate::engine::executor::mem_budget::with_query_budget(
-                            context.budget.clone(),
-                            run,
-                        ),
-                        None => run(),
-                    };
-                    crate::engine::expr::with_session_expr_info_option(session, || {
-                        match params.as_ref() {
-                            Some(params) => params.run(budgeted),
-                            None => budgeted(),
-                        }
-                    })
+                        output.push((
+                            partition,
+                            vec_hash_agg::merge_worker_partition_snapshots_into_buckets(
+                                parts, &aggs,
+                            ),
+                        ));
+                    }
+                    Ok(output)
+                };
+                let budgeted = || match spill.as_ref() {
+                    Some(context) => crate::engine::executor::mem_budget::with_query_budget(
+                        context.budget.clone(),
+                        run,
+                    ),
+                    None => run(),
+                };
+                crate::engine::expr::with_session_expr_info_option(&session, || {
+                    match params.as_ref() {
+                        Some(params) => params.run(budgeted),
+                        None => budgeted(),
+                    }
                 })
+            }));
+            let _ = result_tx.send(match outcome {
+                Ok(result) => result,
+                Err(_) => Err(crate::storage::error(
+                    crate::error::catalog::ER_UNKNOWN_ERROR,
+                    "ROLLUP partition merge worker panicked",
+                )),
+            });
+        });
+    }
+    drop(result_tx);
+    let merged = (0..worker_count)
+        .map(|_| {
+            result_rx.recv().map_err(|_| {
+                crate::storage::error(
+                    crate::error::catalog::ER_UNKNOWN_ERROR,
+                    "ROLLUP partition merge worker channel closed",
+                )
             })
-            .collect::<Vec<_>>();
-        handles
-            .into_iter()
-            .map(|handle| {
-                handle.join().map_err(|_| {
-                    crate::storage::error(
-                        crate::error::catalog::ER_UNKNOWN_ERROR,
-                        "ROLLUP partition merge worker panicked",
-                    )
-                })?
-            })
-            .collect::<Result<Vec<_>, QueryError>>()
-    })?;
+        })
+        .collect::<Result<Vec<_>, QueryError>>()?
+        .into_iter()
+        .collect::<Result<Vec<_>, QueryError>>()?;
     let mut partitions = merged.into_iter().flatten().collect::<Vec<_>>();
     partitions.sort_unstable_by_key(|(partition, _)| *partition);
     Ok(partitions
@@ -1237,7 +1269,17 @@ fn build_parallel_stream_sinks(
         &aggs,
         worker_count,
         spill_context.as_ref(),
-        prepare_batch,
+        {
+            let prepare_batch: Arc<
+                dyn Fn(
+                        Batch,
+                        &mut dyn FnMut(Batch) -> Result<(), QueryError>,
+                    ) -> Result<(), QueryError>
+                    + Send
+                    + Sync,
+            > = Arc::new(prepare_batch);
+            prepare_batch
+        },
         HASH_AGG_WORKER_MESSAGES,
     )?;
     Ok(ParallelStreamBuild::Parallel(sinks))
