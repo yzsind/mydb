@@ -363,6 +363,99 @@ fn workload_reuses_active_prepared_select_memo_until_its_dependencies_change() {
 }
 
 #[test]
+fn inline_prepared_select_retains_admission_on_mdl_retry_and_rejects_stale_memos() {
+    let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE inline_read(id INT PRIMARY KEY, v INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO inline_read VALUES (1,10),(2,20)")
+        .unwrap();
+    let mut reader = SessionContext::default();
+    reader.connection_id = 102;
+    let sql = "SELECT v FROM inline_read WHERE id=?";
+    let parsed = engine.prepare_cached(&mut reader, sql, 1).unwrap();
+    let mut state = crate::engine::api::PreparedSelectMemoState::default();
+    engine
+        .execute_prepared_select(&mut reader, &mut state, &parsed, sql, &[Value::Int(1)])
+        .unwrap()
+        .unwrap();
+    let crate::engine::api::PreparedSelectMemoState::Ready(signed) = &state else {
+        panic!("expected primary key SELECT memo");
+    };
+    let signed = Arc::clone(signed);
+    engine
+        .execute_prepared_select(&mut reader, &mut state, &parsed, sql, &[Value::UInt(1)])
+        .unwrap()
+        .unwrap();
+    reader.workload_spare = reader.workload.take();
+    let crate::engine::api::PreparedSelectMemoState::Ready(mut memo) = state else {
+        panic!("expected primary key SELECT memo");
+    };
+    assert!(!Arc::ptr_eq(&memo, &signed));
+    let params = [Value::Int(2)];
+    let mut permit = None;
+    let attempt = |reader: &mut SessionContext, memo: &mut _, permit: &mut _| {
+        let _catalog = engine.db.catalog_admission().try_read().unwrap();
+        engine.try_execute_prepared_select_inline(reader, memo, &parsed, sql, &params, permit)
+    };
+    let result = attempt(&mut reader, &mut memo, &mut permit)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rows_of(result), vec![vec![Value::Int(20)]]);
+    assert!(Arc::ptr_eq(&memo, &signed));
+    assert!(permit.take().is_some());
+    assert!(reader.workload.is_none());
+
+    let mut blocker = SessionContext::default();
+    blocker.connection_id = 103;
+    engine
+        .execute_with_session(&mut blocker, "LOCK TABLES inline_read WRITE")
+        .unwrap();
+    let error = attempt(&mut reader, &mut memo, &mut permit)
+        .unwrap()
+        .unwrap_err();
+    assert!(crate::storage::is_lock_wait_pending_error(&error));
+    let ticket = Arc::clone(&reader.workload.as_ref().unwrap().ticket);
+    assert_eq!(ticket.priority, Priority::High);
+    assert!(reader.workload_external);
+    assert!(permit.is_some());
+    // The inline attempt has returned, so a catalog publisher can take write
+    // admission while the conflicting metadata lock is still held.
+    drop(engine.db.catalog_admission().write());
+    engine
+        .execute_with_session(&mut blocker, "UNLOCK TABLES")
+        .unwrap();
+    let result = engine
+        .execute_parsed_with_params(
+            &mut reader,
+            sql,
+            Arc::clone(&parsed),
+            params.to_vec(),
+            Arc::from(sql),
+        )
+        .unwrap();
+    assert_eq!(rows_of(result), vec![vec![Value::Int(20)]]);
+    assert!(Arc::ptr_eq(
+        &ticket,
+        &reader.workload.as_ref().unwrap().ticket
+    ));
+    drop(permit.take());
+    reader.workload_spare = reader.workload.take();
+    reader.workload_external = false;
+
+    reader.sysvars.max_execution_time_ms = 1000;
+    assert!(attempt(&mut reader, &mut memo, &mut permit).is_none());
+    reader.sysvars.max_execution_time_ms = 0;
+    engine
+        .execute("ALTER TABLE inline_read ADD COLUMN extra INT")
+        .unwrap();
+    assert!(attempt(&mut reader, &mut memo, &mut permit).is_none());
+    assert!(permit.is_none());
+}
+
+#[test]
 fn admitted_range_selectivity_is_scoped_to_exact_bindings_and_catalog() {
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_test_engine(dir.path());

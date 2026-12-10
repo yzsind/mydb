@@ -128,7 +128,7 @@ impl PreparedExecution {
     }
 }
 
-fn transaction_progress(session: &SessionContext) -> bool {
+pub(super) fn transaction_progress(session: &SessionContext) -> bool {
     (session.current_txn.is_some() && !session.read_only_txn)
         || session.xa_branch.is_some()
         || session.has_explicit_table_locks()
@@ -1090,18 +1090,7 @@ pub(super) fn try_begin_point_update_batch(
     } else {
         workload::config().classify(cost())
     };
-    let (ticket, permit) =
-        Ticket::try_admit(priority, bypass, session.current_cancel_token().cloned())?;
-    if let Some(handle) = &session.cancel_handle {
-        handle.session_handle_ref().set_workload_priority(priority);
-    }
-    Some(ExecutionGuard {
-        _scope: Some(workload::enter(Some(Arc::clone(&ticket)))),
-        ticket: Some(ticket),
-        _permit: permit,
-        _prepared: None,
-        _deadline: None,
-    })
+    ExecutionGuard::try_begin(session, priority, bypass)
 }
 
 pub(super) fn begin_known(
@@ -1249,6 +1238,61 @@ impl ExecutionGuard {
                 Err(error) => ticket.finish(matches!(error.code(), 1317 | 3024)),
             }
         }
+    }
+
+    pub(super) fn try_begin(
+        session: &SessionContext,
+        priority: Priority,
+        bypass: bool,
+    ) -> Option<Self> {
+        let (ticket, permit) =
+            Ticket::try_admit(priority, bypass, session.current_cancel_token().cloned())?;
+        if let Some(handle) = &session.cancel_handle {
+            handle.session_handle_ref().set_workload_priority(priority);
+        }
+        let scope = workload::enter(Some(Arc::clone(&ticket)));
+        Some(Self {
+            ticket: Some(ticket),
+            _permit: permit,
+            _scope: Some(scope),
+            _prepared: None,
+            _deadline: None,
+        })
+    }
+
+    /// A pre-execution MDL/reprepare retry continues under the same lease.
+    /// There is no selected plan to carry into the general dispatcher.
+    pub(super) fn carry_inline_read_retry(
+        &mut self,
+        session: &mut SessionContext,
+        sql: &str,
+    ) -> Result<(), QueryError> {
+        let charge = execution_charge(sql, &[], false)?;
+        session.workload = Some(Arc::new(PreparedExecution {
+            cost: None,
+            fallback: None,
+            ticket: self.ticket.take().expect("inline read ticket"),
+            timeout_ms: None,
+            admission_started: Instant::now(),
+            sql: sql.to_owned(),
+            original_source: parking_lot::Mutex::new(None),
+            select: None,
+            select_bindings: None,
+            uncached: None,
+            epoch: 0,
+            cbo_epoch: 0,
+            authorization_generation: 0,
+            security_epoch: 0,
+            deps: Vec::new(),
+            _charge: charge,
+            _deps_charge: None,
+        }));
+        session.workload_external = true;
+        Ok(())
+    }
+
+    pub(super) fn take_inline_permit(&mut self) -> Option<workload::Permit> {
+        self._permit.take()
     }
 }
 
