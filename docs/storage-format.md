@@ -17,9 +17,9 @@ backup, or connecting native replication nodes. The product version alone does
 not establish format compatibility.
 
 Pre-rename MyDB directories and physical backups are incompatible with this
-checkout even when both builds report product version `1.0.8`. Use a fresh
-directory and repository, and transfer logical schema and data with the original
-compatible build; see the [migration checklist](wodenbase-renaming.md#migration-checklist).
+checkout. Use a fresh directory and repository, and transfer logical schema
+and data with the original compatible build. See the
+[migration checklist](wodenbase-renaming.md#migration-checklist).
 
 The directory control file describes the core format required to open an
 instance. This includes the semantic view format and the index baselines
@@ -28,7 +28,7 @@ compatibility also account for the formats each operation transfers. The
 server checks node-local state with the readers responsible for those files.
 
 Use the original matching build to open directories and read physical
-backups from an earlier preview format. See
+backups from an earlier format. See
 [changing versions](changing-versions.md) for logical transfer.
 
 ## Data Directory Layout

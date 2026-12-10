@@ -1,8 +1,8 @@
 # wodenbase Product Namespace and Migration
 
 This checkout uses **wodenbase** for the product, executables and owned Cargo
-packages. The product version remains 1.0.8 and the MySQL compatibility version
-remains 8.0.46. This change does not publish replacement release assets.
+packages. The product version is 1.0.9 and the MySQL compatibility version is
+8.0.46.
 
 | Surface | Current name | Previous name |
 | --- | --- | --- |
@@ -73,10 +73,10 @@ SHOW WB MEMORY;
 SELECT * FROM information_schema.WB_CACHES;
 ```
 
-`VERSION()` has the form `8.0.46-wodenbase-1.0.8-<build-date>` and
+`VERSION()` has the form `8.0.46-wodenbase-1.0.9-<build-date>` and
 `@@version_comment` is `wodenbase`. Record the source revision and executable
-checksum as well; the unchanged product version does not establish physical
-compatibility.
+checksum as well. Check the [format registry](storage-format-versions.md) for
+physical compatibility.
 
 ## Storage and replication boundary
 

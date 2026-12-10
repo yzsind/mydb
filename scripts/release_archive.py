@@ -69,8 +69,8 @@ for a later reinstall. Modified service units require manual handling.
 '''
     (payload / 'README.md').write_text(f'''# wodenbase {version}
 
-A MySQL-protocol-compatible database. This preview is intended for evaluation;
-use a fresh data directory. On-disk formats may change between preview releases.
+A MySQL-protocol-compatible database. Use a fresh data directory for a new
+installation. Check physical format compatibility before reusing existing data.
 
 ## Quick start
 

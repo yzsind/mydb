@@ -44,8 +44,6 @@
   <rect class="canvas" x="0" y="0" width="1200" height="1244" rx="20"/>
   <text class="brand" x="36" y="56">wodenbase</text>
   <text class="subtitle" x="236" y="55">产品架构</text>
-  <rect class="feature" x="1004" y="27" width="160" height="36" rx="8"/>
-  <text class="subhead accent" x="1084" y="51" text-anchor="middle">公测预览</text>
   <text class="subtitle" x="36" y="88">事务分析 · 智能检索 · 图数据 · MySQL 兼容</text>
 
   <!-- REST and MCP are optional and share one HTTP listener. -->

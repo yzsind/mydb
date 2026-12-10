@@ -226,9 +226,10 @@ Offline ADD FULLTEXT builds hold an exclusive table barrier for the build.
 Concurrent readers and writers may wait or receive a lock timeout; this path
 does not promise MySQL's concurrent-reader behavior during an InnoDB FTS build.
 
-Online `OPTIMIZE TABLE` for partitioned tables with `FULLTEXT` indexes remains
-unsupported and returns an explicit error. Immutable backup queries support
-filtering and score projection; see [Backup and Recovery](backup-and-recovery.md#51-fulltext-queries).
+Online `OPTIMIZE TABLE` on partitioned tables rebuilds their partition-local
+FULLTEXT indexes and corpus statistics. Immutable backup queries support
+filtering and score projection. [OPTIMIZE TABLE](statement/admin/optimize-table.md) ·
+[FULLTEXT backup queries](backup-and-recovery.md#51-fulltext-queries)
 
 ## Persistence and failures
 

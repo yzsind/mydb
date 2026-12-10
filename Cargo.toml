@@ -1,6 +1,6 @@
 [package]
 name = "wodenbase"
-version = "1.0.8"
+version = "1.0.9"
 edition = "2021"
 rust-version = "1.95"
 description = "A general-purpose MySQL-protocol-compatible database written in Rust, with WAL, MVCC, B-tree indexes, and a query planner."

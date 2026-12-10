@@ -5,7 +5,7 @@ common limitations currently executable in wodenbase. See
 [`function/README.md`](function/README.md) for the function index and
 [`data-types.md`](data-types.md) for type declarations and conversion boundaries. wodenbase targets
 MySQL 8.0.46 as its primary compatibility goal; unsupported forms return explicit errors and
-are never silently ignored. See the [Feature Overview](feature-overview.md) for release maturity.
+are never silently ignored.
 
 ## 1. Where Expressions Can Appear
 

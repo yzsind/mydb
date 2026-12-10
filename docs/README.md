@@ -17,17 +17,18 @@ retain their original scope and measurements.
 | Document | Contents |
 | --- | --- |
 | [Project README](../README.md) | Downloads, quick start, building, and client examples |
+| [wodenbase 1.0.9 Release Notes](release-notes-1.0.9.md) | Product rename, logical migration, online graph DDL and compound ALTER, ShangMi SQL, and reliability fixes |
 | [Historical MyDB 1.0.8 Release Notes](release-notes-1.0.8.md) | Cost-based workload priority, online DDL concurrency, lossy heap export, hybrid TLS, systemd installation, prime performance, and correctness fixes |
 | [Historical MyDB 1.0.7 Release Notes](release-notes-1.0.7.md) | Global partition indexes, object storage backups, prime functions, AI SQL, diagnostics, correctness fixes, and required logical migration |
 | [Historical MyDB 1.0.6 Release Notes](release-notes-1.0.6.md) | Graph tables in SQL, vector and transactional read improvements, correctness fixes, and required logical migration |
 | [Historical MyDB 1.0.5 Release Notes](release-notes-1.0.5.md) | Offline graph import, query and storage improvements, offline backup commands, and required logical migration |
 | [Historical MyDB 1.0.4 Release Notes](release-notes-1.0.4.md) | Property graphs, image embeddings, online DDL, query and replication fixes, and required logical migration |
 | [Historical MyDB 1.0.3 Release Notes](release-notes-1.0.3.md) | Partial indexes, transactional full-text statistics, SQL and recovery fixes, and required logical migration |
-| [Historical MyDB 1.0.2 Release Notes](release-notes-1.0.2.md) | Public preview, changes since 1.0.1, and the required logical migration |
-| [Historical MyDB 1.0.1 Release Notes](release-notes-1.0.1.md) | Public preview, changes since 1.0.0, and migration requirements |
-| [Historical MyDB 1.0.0 Release Notes](release-notes-1.0.0.md) | Public-preview scope, features, packages, and compatibility boundaries |
+| [Historical MyDB 1.0.2 Release Notes](release-notes-1.0.2.md) | Changes since 1.0.1 and the required logical migration |
+| [Historical MyDB 1.0.1 Release Notes](release-notes-1.0.1.md) | Changes since 1.0.0 and migration requirements |
+| [Historical MyDB 1.0.0 Release Notes](release-notes-1.0.0.md) | Features, packages, and compatibility boundaries |
 | [Why wodenbase](why-wodenbase.md) | HTAP mixed workloads, AI capabilities, application benefits, and performance evidence |
-| [Feature Overview](feature-overview.md) | Capabilities, limitations, and release maturity |
+| [Feature Overview](feature-overview.md) | Capabilities and limitations |
 | [Character sets and collations](character-sets.md) | Repertoires, conversion, comparisons, and storage compatibility |
 | [Current Source Changes](current-source.md) | Current SQL behavior, credentials, and physical compatibility |
 | [Product Namespace and Migration](wodenbase-renaming.md) | Old-to-new names, server/client configuration, logical transfer, and verification after the rename |

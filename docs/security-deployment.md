@@ -1,8 +1,6 @@
 # Security Deployment
 
-wodenbase is a public preview for controlled evaluation. See the
-[Feature Overview](feature-overview.md) for release maturity. The default MySQL
-listener binds all IPv4 interfaces on port 8738.
+The default MySQL listener binds all IPv4 interfaces on port 8738.
 Account matching and listener binding are separate controls. A fresh root account
 accepts loopback connections; Docker bridge connections need a separate account.
 

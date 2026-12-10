@@ -47,7 +47,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: linux-glibc217-release-and-evidence
+          name: wodenbase-linux-glibc217-release-and-evidence
           path: |
             /tmp/mydb/linux-glibc217/bin
             /tmp/mydb/linux-glibc217/abi.json

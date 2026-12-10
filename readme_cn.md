@@ -29,7 +29,7 @@ wodenbase 是使用 Rust 构建的通用数据库，面向 **HTAP（混合事务
 应用可以复用 MySQL 客户端和驱动，原生 REST 和 MCP 接口则让服务与智能体直接访问同一个引擎。
 自动 Zone Maps、在线模式变更和可直接查询的备份，减少了访问调优、数据结构演进以及历史数据检查所需的工作。
 
-当前源码构建的 wodenbase 版本为 1.0.8，属于公开预览阶段，用于功能验证和受控环境下的评估。
+当前源码构建的 wodenbase 版本为 1.0.9，详见 [1.0.9 发布说明](docs/release-notes-1.0.9.md)。
 使用更名前的配置或数据前，请阅读[当前源码变更](docs/current-source.md)及[更名迁移清单](docs/wodenbase-renaming.md#migration-checklist)。[历史 MyDB 1.0.8 发布说明](docs/release-notes-1.0.8.md)描述的是更名前的版本。
 
 当前检出的产品文档以源码为准，包含 1.0.4 之后的功能与存储格式变更。

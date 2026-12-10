@@ -7,14 +7,9 @@ wodenbase is a single-node general-purpose relational database designed for HTAP
 retrieval and MySQL-compatible access. Transactional reads and writes and
 analytical queries share the same engine and business data.
 
-**Release maturity.** wodenbase is a public preview intended for
-feature validation, compatibility testing, and evaluation in controlled
-environments. It is not yet a production-grade MySQL replacement in every
-dimension: on-disk formats are not guaranteed to be backward compatible, and
-the boundaries listed in this page and in
-[MySQL Compatibility](mysql80-compatibility.md) describe the current supported
-scope. This page is the canonical statement of release maturity; other
-documents link here rather than restating it.
+Check [physical format compatibility](changing-versions.md) before reusing
+data across versions. See [MySQL Compatibility](mysql80-compatibility.md) for
+supported SQL and protocols and their differences from MySQL.
 
 ## 1. Capability Map
 
