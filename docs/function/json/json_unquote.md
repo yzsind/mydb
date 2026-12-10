@@ -18,7 +18,7 @@ JSON_UNQUOTE(json_doc)
 
 ## Return Value
 
-Returns text after decoding a JSON string value and its escapes. Non-string JSON values retain their textual representation; ordinary unquoted text is preserved. SQL NULL returns NULL. Invalid quoted JSON string text raises an error.
+Returns `utf8mb4` text with the `utf8mb4_bin` collation after decoding a JSON string value and its escapes, independently of the argument's or session's character set and collation. Non-string JSON values retain their textual representation; ordinary unquoted text is preserved. SQL NULL returns NULL. Invalid quoted JSON string text raises an error.
 
 ## Examples
 
@@ -31,6 +31,7 @@ Result: wodenbase
 ## Notes
 
 - See [JSON values and paths](README.md#json-values-and-paths) for conversion, path support and invalid-input diagnostics.
+- The result has coercibility 4. Comparisons are case- and accent-sensitive unless collation aggregation selects a stronger operand or an explicit `COLLATE` overrides the result. The equivalent `->>` operator has the same result character set and collation, including in derived tables and prepared statements.
 
 ## Related Functions
 

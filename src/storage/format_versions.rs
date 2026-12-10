@@ -64,7 +64,9 @@ pub const INDEX_PAGE_VERSION: u16 = 18;
 /// Derived primary keys and Zone Map weights are part of physical replication
 /// compatibility. Development directories using older keys must be rebuilt.
 /// v4 uses complete UCA 4.0 and latin1 Swedish primary weights.
-pub const COLLATION_KEY_VERSION: u32 = 4;
+/// v5 fixes JSON_UNQUOTE/->> result derivation to utf8mb4_bin, including
+/// persisted functional keys and partial-index membership expressions.
+pub const COLLATION_KEY_VERSION: u32 = 5;
 /// v15: header-only inline delete undo.
 pub const UNDO_BINARY_VERSION: u8 = 15;
 pub const UNDO_TABLESPACE_VERSION: u32 = 3;
