@@ -4022,7 +4022,10 @@ impl QueryEngine for StorageQueryEngine {
             table.has_table_function()
                 || self
                     .db
-                    .read_table_requires_worker(&qualify_table_name(session, &table.name))
+                    .read_table_requires_worker(&qualification::table_lookup_key(
+                        session,
+                        &table.name,
+                    ))
         })
     }
     fn sql_may_call_http(&self, sql: &str) -> bool {
@@ -5259,38 +5262,8 @@ impl QueryEngine for StorageQueryEngine {
         sql: &str,
         params: &[crate::types::Value],
     ) -> Option<Result<QueryResponse, QueryError>> {
-        if session.sysvars.wb_skip_corrupt_pages {
-            return None;
-        }
-        // Callers try this memo first for every prepared statement. Reject
-        // non-SELECT statements before capturing the statement's
-        // authorization snapshot; their own path captures it again.
-        let Statement::Select(select) = parsed.as_ref() else {
-            return None;
-        };
-        if let Err(err) = dispatch::ensure_xa_statement_allowed(session, parsed) {
-            return Some(Err(err));
-        }
-        // Sequence evaluation mutates live session/durable state. Route it
-        // through the ordinary statement lane, which drains under that scope,
-        // and keep the read-only prepared fast path unchanged.
-        let traits = crate::engine::perf_events::prepared_sql_traits(sql)
-            .unwrap_or_else(|| crate::engine::perf_events::SqlTextTraits::of(sql));
-        if traits.sequence_fn
-            || traits.user_var_assign
-            || traits.may_have_ai
-            || crate::engine::http::may_call(&self.db, sql)
-        {
-            return None;
-        }
-        if select.limit.is_some() || select.offset.is_some() {
-            let validation = crate::engine::params::with_params_slice(params, || {
-                crate::engine::params::validate_limit(select.limit.as_ref())?;
-                crate::engine::params::validate_limit(select.offset.as_ref())
-            });
-            if let Err(error) = validation {
-                return Some(Err(error));
-            }
+        if let Err(error) = self.prepared_select_preflight(session, parsed, sql, params)? {
+            return Some(Err(error));
         }
         use crate::engine::api::PreparedSelectMemoState;
         if matches!(state, PreparedSelectMemoState::Ineligible)
@@ -5396,6 +5369,18 @@ impl QueryEngine for StorageQueryEngine {
         // Resolve the memo: reuse a still-valid plan, recompile a stale one,
         // compile an unclassified one, short-circuit a known-ineligible one.
         let (reusable, workload_adopted) = match &*state {
+            // The protocol has just computed the selectivity for these
+            // exact bindings. Recheck live dependencies after admission,
+            // then reuse that result without walking the predicate again.
+            PreparedSelectMemoState::Ready(rp)
+                if session.workload_external
+                    && session.workload.as_ref().is_some_and(|execution| {
+                        execution.matches_select_bindings(&self.db, sql, rp, params)
+                    })
+                    && compiled_select::memo_is_current(&self.db, rp, current_epoch, session) =>
+            {
+                (Some(Arc::clone(rp)), false)
+            }
             PreparedSelectMemoState::Ready(rp) => (
                 compiled_select::reusable_memo(&self.db, rp, current_epoch, session, params),
                 false,
@@ -5432,7 +5417,10 @@ impl QueryEngine for StorageQueryEngine {
                     self.db.record_prepared_plan_reuse();
                 }
                 let rp = reusable.expect("checked above");
-                *state = PreparedSelectMemoState::Ready(Arc::clone(&rp));
+                if !matches!(state, PreparedSelectMemoState::Ready(active) if Arc::ptr_eq(active, &rp))
+                {
+                    *state = PreparedSelectMemoState::Ready(Arc::clone(&rp));
+                }
                 rp
             }
             _ => {
@@ -5494,6 +5482,86 @@ impl QueryEngine for StorageQueryEngine {
             return None;
         }
         Some(self.run_prepared_select(session, &rp, sql, params))
+    }
+
+    fn try_execute_prepared_select_inline(
+        &self,
+        session: &mut SessionContext,
+        memo: &mut Arc<crate::engine::api::PreparedSelectMemo>,
+        parsed: &Arc<Statement>,
+        sql: &str,
+        params: &[Value],
+        permit: &mut Option<crate::util::workload::Permit>,
+    ) -> Option<Result<QueryResponse, QueryError>> {
+        let config = crate::util::workload::config();
+        let cost = memo.workload_cost?;
+        if !config.enabled
+            || config.classify(Some(cost)) != crate::util::workload::Priority::High
+            || !self.plan_cache_enabled
+            || permit.is_some()
+            || session.workload.is_some()
+            || crate::util::workload::current().is_some()
+            || workload_execution::transaction_progress(session)
+            || !session.temp_tables.is_empty()
+            || crate::engine::cbo::trace::optimizer_trace_setting_enabled(
+                &session.sysvars.optimizer_trace,
+            )
+            || dispatch::select_deadline_ms(&memo.presentation_select, session) != 0
+            || !tx::can_use_prepared_read(session, memo.has_locking_read)
+        {
+            return None;
+        }
+        self.prepared_select_preflight(session, parsed, sql, params)?
+            .ok()?;
+        let _zone_map_scope = crate::storage::schema::ZoneMapOptimizerScope::install(
+            !session.sysvars.optimizer_switch.contains("zone_map=off"),
+        );
+        let _rls_statement = crate::engine::rls::EvaluationScope::enter_statement(&self.db);
+        let matched = compiled_select::reusable_memo(
+            &self.db,
+            memo,
+            self.plan_cache.current_epoch(),
+            session,
+            params,
+        )?;
+        // The handle can alternate between plans for different bindings.
+        // Classify the matching artifact before requesting a HIGH slot.
+        if !Arc::ptr_eq(memo, &matched) {
+            *memo = matched;
+            if config.classify(memo.workload_cost) != crate::util::workload::Priority::High {
+                return None;
+            }
+        }
+        // No parking or worker handoff separates validation from execution.
+        // The runner still checks rights and revalidates under the granted MDL.
+        let mut workload = workload_execution::ExecutionGuard::try_begin(
+            session,
+            crate::util::workload::Priority::High,
+            false,
+        )?;
+        if let Some(handle) = &session.cancel_handle {
+            let handle = handle.session_handle_ref();
+            handle.set_diagnostic_stage(handle.process_statement(), "workload_high");
+        }
+        self.attach_expression_registry(session);
+        let _group_concat_scope =
+            select::aggregate::enter_group_concat_max_len(session.group_concat_max_len);
+        let _reclaim_scope = mem_budget::ReclaimDatabaseScope::enter(&self.db);
+        self.db.record_prepared_plan_reuse();
+        let result = self.run_admitted_prepared_select(session, memo, sql, params, &workload);
+        if result.as_ref().is_err_and(|error| {
+            is_lock_wait_pending(error) || error.is(crate::error::catalog::ER_NEED_REPREPARE)
+        }) {
+            if let Err(error) = workload.carry_inline_read_retry(session, sql) {
+                self.db
+                    .clear_mdl_waits_for_owner(u64::from(session.connection_id));
+                return Some(Err(error));
+            }
+        }
+        // The protocol owns the permit until it starts response handling or
+        // hands the same admission to a retry.
+        *permit = workload.take_inline_permit();
+        Some(result)
     }
 
     fn execute_prepared_dml(
@@ -5890,11 +5958,46 @@ impl StorageQueryEngine {
         )
     }
 
-    /// Execute a validated, memoized prepared read plan with the same
-    /// diagnostics / cancel / logging wrapper as the legacy path, but
-    /// borrowing the cached AST + plan (no clone) and the session
-    /// immutably (no `session.clone()`). Parameters bind late through the
-    /// thread-local context installed here.
+    /// Check statement eligibility and bind-time LIMIT/OFFSET errors before
+    /// selecting a prepared read plan.
+    fn prepared_select_preflight(
+        &self,
+        session: &SessionContext,
+        parsed: &Statement,
+        sql: &str,
+        params: &[Value],
+    ) -> Option<Result<(), QueryError>> {
+        if session.sysvars.wb_skip_corrupt_pages {
+            return None;
+        }
+        let Statement::Select(select) = parsed else {
+            return None;
+        };
+        if let Err(error) = dispatch::ensure_xa_statement_allowed(session, parsed) {
+            return Some(Err(error));
+        }
+        // These statements need the ordinary dispatcher's evaluation scope.
+        let traits = crate::engine::perf_events::prepared_sql_traits(sql)
+            .unwrap_or_else(|| crate::engine::perf_events::SqlTextTraits::of(sql));
+        if traits.sequence_fn
+            || traits.user_var_assign
+            || traits.may_have_ai
+            || crate::engine::http::may_call(&self.db, sql)
+        {
+            return None;
+        }
+        if select.limit.is_some() || select.offset.is_some() {
+            let validation = crate::engine::params::with_params_slice(params, || {
+                crate::engine::params::validate_limit(select.limit.as_ref())?;
+                crate::engine::params::validate_limit(select.offset.as_ref())
+            });
+            if let Err(error) = validation {
+                return Some(Err(error));
+            }
+        }
+        Some(Ok(()))
+    }
+
     fn run_prepared_select(
         &self,
         session: &mut SessionContext,
@@ -5902,13 +6005,32 @@ impl StorageQueryEngine {
         sql: &str,
         params: &[crate::types::Value],
     ) -> Result<QueryResponse, QueryError> {
+        let workload = workload_execution::begin_known(
+            self,
+            session,
+            sql,
+            rp.workload_cost.unwrap_or(f64::INFINITY),
+        )?;
+        self.run_admitted_prepared_select(session, rp, sql, params, &workload)
+    }
+
+    /// Run the memo under either queued or immediate admission, using the
+    /// same diagnostics, cancellation and logging scope for both.
+    fn run_admitted_prepared_select(
+        &self,
+        session: &mut SessionContext,
+        rp: &crate::engine::api::PreparedSelectMemo,
+        sql: &str,
+        params: &[crate::types::Value],
+        workload: &workload_execution::ExecutionGuard,
+    ) -> Result<QueryResponse, QueryError> {
         self.with_prepared_select_execution(
             session,
             &rp.presentation_select,
             rp.has_locking_read,
             sql,
             params,
-            rp.workload_cost.unwrap_or(f64::INFINITY),
+            workload,
             |session, txn, connection_id| {
                 compiled_select::run_compiled_select(&self.db, session, rp, txn, connection_id)
             },
@@ -5923,17 +6045,19 @@ impl StorageQueryEngine {
         sql: &str,
         params: &[crate::types::Value],
     ) -> Result<QueryResponse, QueryError> {
+        let cost = if workload_execution::select_has_residual_subqueries(&template.select) {
+            f64::INFINITY
+        } else {
+            planner::plan_cost(&compiled.physical).total
+        };
+        let workload = workload_execution::begin_known(self, session, sql, cost)?;
         self.with_prepared_select_execution(
             session,
             &template.select,
             template.has_locking_read,
             sql,
             params,
-            if workload_execution::select_has_residual_subqueries(&template.select) {
-                f64::INFINITY
-            } else {
-                planner::plan_cost(&compiled.physical).total
-            },
+            &workload,
             |session, txn, connection_id| {
                 compiled_select::run_uncached_compiled_select(
                     &self.db,
@@ -5957,10 +6081,9 @@ impl StorageQueryEngine {
         has_locking_read: bool,
         sql: &str,
         params: &[crate::types::Value],
-        cost: f64,
+        workload: &workload_execution::ExecutionGuard,
         run: impl FnOnce(&SessionContext, TxnView, u64) -> Result<QueryResponse, QueryError>,
     ) -> Result<QueryResponse, QueryError> {
-        let workload = workload_execution::begin_known(self, session, sql, cost)?;
         session.check_cancelled()?;
         let started = Instant::now();
         let preserve_warnings = begin_statement_diagnostics(&self.db, session, sql);

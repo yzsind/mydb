@@ -1,5 +1,35 @@
 use super::*;
 
+#[test]
+fn read_scheduling_reuses_canonical_keys_and_preserves_temporary_shadowing() {
+    use std::borrow::Cow;
+
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    assert!(matches!(
+        super::super::qualification::table_lookup_key(&session, "test.t"),
+        Cow::Borrowed("test.t")
+    ));
+    let encoded = crate::storage::table_key("Space.Db", "Mixed.Table");
+    for name in ["TEST.T", " t ", "test.t.third", "test. t", &encoded] {
+        assert_eq!(
+            super::super::qualification::table_lookup_key(&session, name).as_ref(),
+            super::super::qualification::qualify_table_name(&session, name),
+        );
+    }
+    run(
+        &engine,
+        &mut session,
+        "CREATE TEMPORARY TABLE t(id INT PRIMARY KEY)",
+    );
+    let expected = session.resolve_temp_table_name("test.t").unwrap();
+    assert_eq!(
+        super::super::qualification::table_lookup_key(&session, "test.t").as_ref(),
+        expected,
+    );
+}
+
 fn fixture() -> (tempfile::TempDir, StorageQueryEngine, SessionContext) {
     let root = std::path::Path::new("/tmp/mydb/issue-265-fix/tests");
     std::fs::create_dir_all(root).unwrap();

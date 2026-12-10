@@ -2389,12 +2389,23 @@ pub(super) fn simple_scan_source(
     txn: TxnView,
     plan: &PhysicalPlan,
 ) -> Result<Option<(PlanTable, Option<Vec<RowId>>, Option<Expr>)>, QueryError> {
+    simple_scan_source_with_coverage(db, txn, plan, None)
+}
+
+fn simple_scan_source_with_coverage(
+    db: &Arc<Database>,
+    txn: TxnView,
+    plan: &PhysicalPlan,
+    coverage: Option<&AtomicU64>,
+) -> Result<Option<(PlanTable, Option<Vec<RowId>>, Option<Expr>)>, QueryError> {
     match plan {
         PhysicalPlan::Limit { input, .. }
         | PhysicalPlan::Projection { input, .. }
         | PhysicalPlan::Sort { input, .. }
         | PhysicalPlan::StreamingDistinct { input, .. }
-        | PhysicalPlan::HashAggregate { input, .. } => simple_scan_source(db, txn, input),
+        | PhysicalPlan::HashAggregate { input, .. } => {
+            simple_scan_source_with_coverage(db, txn, input, coverage)
+        }
         PhysicalPlan::ParallelHashAggregate {
             input,
             group_by,
@@ -2406,7 +2417,7 @@ pub(super) fn simple_scan_source(
                 crate::engine::executor::vec::DEFAULT_BATCH_ROWS,
             )? =>
         {
-            simple_scan_source(db, txn, input)
+            simple_scan_source_with_coverage(db, txn, input, coverage)
         }
         PhysicalPlan::SeqScan { table, filter, .. } => {
             if crate::storage::rowid::query_column_index(&table.schema).is_some() {
@@ -2516,11 +2527,20 @@ pub(super) fn simple_scan_source(
                 {
                     return Some(expr.clone());
                 }
-                let access = EngineIndexAccess::Range {
-                    low: low.clone(),
-                    high: high.clone(),
+                let check = || {
+                    crate::planner::index_residual::all_covered(
+                        expr,
+                        &table.schema,
+                        index,
+                        low.as_ref(),
+                        high.as_ref(),
+                    )
                 };
-                index_access_residual_filter(&table.schema, index, &access, expr)
+                let covered = match coverage {
+                    Some(memo) => memoized_index_coverage(memo, check),
+                    None => check(),
+                };
+                (!covered).then(|| expr.clone())
             });
             Ok(Some((table.clone(), Some(ids), residual_filter)))
         }
@@ -3173,6 +3193,7 @@ pub(crate) struct CompactRangeRecipe {
     order_by: Vec<OrderBy>,
     distinct: bool,
     filter: Option<Expr>,
+    range_coverage: AtomicU64,
     columns: Arc<[Column]>,
     without_filter: CompactRangeInput,
     with_filter: Option<CompactRangeInput>,
@@ -3532,6 +3553,7 @@ pub(crate) fn compile_compact_range_recipe(
         order_by: stmt.order_by.clone(),
         distinct: stmt.distinct,
         filter: filter.cloned(),
+        range_coverage: AtomicU64::new(0),
         columns,
         without_filter,
         with_filter,
@@ -3789,7 +3811,9 @@ pub(crate) fn execute_compact_range_recipe(
     if recipe.ordered_limit {
         return execute_compact_ordered_limit(db, txn, stmt, plan, recipe);
     }
-    let Some(source) = simple_scan_source(db, txn, plan)? else {
+    let Some(source) =
+        simple_scan_source_with_coverage(db, txn, plan, Some(&recipe.range_coverage))?
+    else {
         return Ok(None);
     };
     let input = match &source.2 {
@@ -3804,10 +3828,29 @@ pub(crate) fn execute_compact_range_recipe(
     // Expression programs retain placeholders and bind them at execution.
     // Type-dependent coercion still gets a fresh program when a handle changes
     // its parameter domains, rather than reusing the initial typed binding.
+    // The caller already proves this range fits one batch. Keep the program
+    // for that whole batch instead of recompiling after an arbitrary row cap.
     let reusable_filter = input.predicate.as_ref().filter(|_| {
-        source.1.as_ref().is_some_and(|ids| ids.len() <= 16)
-            && input.parameter_types
-                == crate::engine::expr_type::current_parameter_type_fingerprint()
+        input.parameter_types == crate::engine::expr_type::current_parameter_type_fingerprint()
+    });
+    // Bind exact integer bounds once per execution. Larger ranges must not
+    // recompile a parameter-independent program or resolve the same bounds
+    // for every row. Other domains retain the expression coercion oracle.
+    let integer_between = reusable_filter.and_then(|program| {
+        let (slot, negated) = program.as_column_between_shape()?;
+        if !source.0.schema.columns[input.columns[slot]]
+            .data_type
+            .is_integer()
+        {
+            return None;
+        }
+        let (low, high) = program.column_between_bounds()?;
+        Some((
+            slot,
+            negated,
+            integer_range_operand(&low)?,
+            integer_range_operand(&high)?,
+        ))
     });
     let filter = match (&source.2, &input.schema) {
         (Some(_), Some(_)) if reusable_filter.is_some() => None,
@@ -3836,7 +3879,13 @@ pub(crate) fn execute_compact_range_recipe(
     let mut rows = Vec::with_capacity(pairs.len());
     let mut scratch = crate::engine::expr_program::EvalScratch::default();
     for (_, values) in pairs {
-        let accepted = if let Some(program) = reusable_filter {
+        let integer_result = integer_between.and_then(|(slot, negated, low, high)| {
+            integer_range_operand(&values[slot])
+                .map(|value| (value >= low && value <= high) != negated)
+        });
+        let accepted = if let Some(accepted) = integer_result {
+            accepted
+        } else if let Some(program) = reusable_filter {
             eval_compact_range_predicate(program, &values, &mut scratch)?
         } else {
             filter

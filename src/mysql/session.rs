@@ -6171,6 +6171,28 @@ where
                 self.context.prepared_numeric_parameter_types = context.parameters.clone();
             }
 
+            if is_select_template && !cursor_requested {
+                if let Some(result) =
+                    self.try_prepared_select_inline(statement_id, &sql, &values, &perf_texts)
+                {
+                    let parsed = result
+                        .as_ref()
+                        .err()
+                        .filter(|error| prepared_select_needs_retry(error))
+                        .and_then(|_| self.prepared.get(&statement_id)?.parsed.clone());
+                    return self
+                        .finish_compiled_prepared_select(
+                            statement_id,
+                            cursor_requested,
+                            &sql,
+                            parsed,
+                            values,
+                            result,
+                        )
+                        .await;
+                }
+            }
+
             let workload_parsed = self
                 .prepared
                 .get(&statement_id)
@@ -6346,41 +6368,16 @@ where
                     entry.select_memo_state = select_memo_state;
                 }
                 if let Some(result) = compiled_result {
-                    let result = match result {
-                        Err(err)
-                            if crate::storage::is_lock_wait_pending_error(&err)
-                                || err.is(crate::error::catalog::ER_NEED_REPREPARE) =>
-                        {
-                            match parsed_arc {
-                                Some(statement) => {
-                                    self.execute_engine_blocking_parsed(
-                                        sql.to_string(),
-                                        statement,
-                                        Some((std::mem::take(&mut values), Arc::clone(&sql))),
-                                    )
-                                    .await
-                                }
-                                None => Err(err),
-                            }
-                        }
-                        result => result,
-                    };
-                    if self.kill_flag.load(Ordering::Acquire) {
-                        return Ok(());
-                    }
-                    if cursor_requested {
-                        self.write_stmt_cursor_execute_response(statement_id, result)
-                            .await?;
-                    } else {
-                        self.write_stmt_execute_response_for(Some(statement_id), result)
-                            .await?;
-                    }
-                    if let Some(entry) = self.prepared.get_mut(&statement_id) {
-                        clear_prepared_long_data(entry);
-                        values.clear();
-                        entry.value_scratch = values;
-                    }
-                    return Ok(());
+                    return self
+                        .finish_compiled_prepared_select(
+                            statement_id,
+                            cursor_requested,
+                            &sql,
+                            parsed_arc,
+                            values,
+                            result,
+                        )
+                        .await;
                 }
             }
 
@@ -6581,6 +6578,81 @@ where
             .await;
         self.finish_prepared_statement_execute(statement_id, cursor_requested, cache_scope, result)
             .await
+    }
+
+    fn try_prepared_select_inline(
+        &mut self,
+        statement_id: u32,
+        sql: &str,
+        params: &[crate::types::Value],
+        texts: &crate::engine::perf_events::PreparedStatementTexts,
+    ) -> Option<Result<QueryResponse, QueryError>> {
+        let _catalog = self.try_catalog_read_permit().ok()?;
+        let entry = self.prepared.get_mut(&statement_id)?;
+        let crate::engine::api::PreparedSelectMemoState::Ready(memo) = &mut entry.select_memo_state
+        else {
+            return None;
+        };
+        if entry.computed_ordering
+            || entry.needs_async_progress
+            || entry.xml_parameter_types.is_some()
+            || self.workload_permit.is_some()
+        {
+            return None;
+        }
+        let parsed = entry.parsed.as_ref()?;
+        if self.engine.read_requires_worker(&self.context, parsed) {
+            return None;
+        }
+        crate::engine::perf_events::with_prepared_statement_texts(texts, || {
+            crate::engine::api::with_shared_result_metadata(|| {
+                self.engine.try_execute_prepared_select_inline(
+                    &mut self.context,
+                    memo,
+                    parsed,
+                    sql,
+                    params,
+                    &mut self.workload_permit,
+                )
+            })
+        })
+    }
+
+    async fn finish_compiled_prepared_select(
+        &mut self,
+        statement_id: u32,
+        cursor_requested: bool,
+        sql: &Arc<str>,
+        parsed: Option<Arc<Statement>>,
+        mut values: Vec<crate::types::Value>,
+        result: Result<QueryResponse, QueryError>,
+    ) -> io::Result<()> {
+        let result = match (result, parsed) {
+            (Err(error), Some(statement)) if prepared_select_needs_retry(&error) => {
+                self.execute_engine_blocking_parsed(
+                    sql.to_string(),
+                    statement,
+                    Some((std::mem::take(&mut values), Arc::clone(sql))),
+                )
+                .await
+            }
+            (result, _) => result,
+        };
+        if self.kill_flag.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if cursor_requested {
+            self.write_stmt_cursor_execute_response(statement_id, result)
+                .await?;
+        } else {
+            self.write_stmt_execute_response_for(Some(statement_id), result)
+                .await?;
+        }
+        if let Some(entry) = self.prepared.get_mut(&statement_id) {
+            values.clear();
+            entry.value_scratch = values;
+        }
+        Ok(())
     }
 
     /// Complete a fallback execution only after the response is written. A
@@ -18038,6 +18110,11 @@ fn workload_allows_inline(context: &SessionContext) -> bool {
         .workload
         .as_ref()
         .is_none_or(|execution| execution.ticket.priority == crate::util::workload::Priority::High)
+}
+
+fn prepared_select_needs_retry(error: &QueryError) -> bool {
+    crate::storage::is_lock_wait_pending_error(error)
+        || error.is(crate::error::catalog::ER_NEED_REPREPARE)
 }
 
 async fn acquire_cursor_workload(
