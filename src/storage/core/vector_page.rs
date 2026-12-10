@@ -4689,8 +4689,17 @@ mod vector_page_tests {
             assert!(cache.slots_per_page <= usize::from(NODE_ID_SLOTS_PER_PAGE));
             let first = vid_make(1, 0);
             assert_eq!(cache.get(first), None);
-            cache.remember(first, 100);
-            assert_eq!(cache.get(first), Some(100));
+            for (flags, coded) in [
+                (0, false),
+                (REC_FLAG_INITIALIZED, false),
+                (REC_FLAG_NAV_CODE, false),
+                (REC_FLAG_INITIALIZED | REC_FLAG_NAV_CODE, true),
+            ] {
+                let offset = PAGE_SIZE - 1;
+                cache.remember(first, MappedRecordLocation::new(offset, flags));
+                assert_eq!(cache.get(first), Some(offset));
+                assert_eq!(cache.location(first).unwrap().coded(), coded);
+            }
             // A slot outside this page's geometric bound must not alias the
             // next page in the flat array, even for a malformed VecId.
             let invalid = vid_make(1, cache.slots_per_page as u16);

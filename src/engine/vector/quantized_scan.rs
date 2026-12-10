@@ -584,13 +584,19 @@ impl FastLut {
             }
         };
         #[cfg(target_arch = "x86_64")]
-        let sums = if self.bits == 8
-            && bytes >= 16
+        let sums = if bytes >= 16
             && std::is_x86_feature_detected!("avx512f")
             && std::is_x86_feature_detected!("avx512bw")
             && std::is_x86_feature_detected!("avx512vbmi")
         {
-            unsafe { self.sums_vbmi(rows) }
+            // SAFETY: the ISA and complete row lengths were checked above.
+            unsafe {
+                if self.bits == 4 {
+                    self.sums_nibbles_vbmi(rows)
+                } else {
+                    self.sums_vbmi(rows)
+                }
+            }
         } else if bytes >= 16 && std::is_x86_feature_detected!("avx2") {
             // SAFETY: complete codes are checked above; short tiles are padded.
             unsafe { self.sums_avx2(rows) }
@@ -619,6 +625,52 @@ impl FastLut {
                 .sum()
         })
     }
+    /// Four adjacent 4-bit lookup tables fit in one 64-byte register and
+    /// share one weight. Keep one u32 accumulator per row.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+    unsafe fn sums_nibbles_vbmi(&self, rows: [&[u8]; 16]) -> [u32; 16] {
+        use std::arch::x86_64::*;
+        let mut total = _mm512_setzero_si512();
+        let bytes = self.blocks.div_ceil(2);
+        for offset in (0..bytes).step_by(16) {
+            let count = (bytes - offset).min(16);
+            let columns = transpose16(rows, offset, count);
+            for j in (0..count).step_by(2) {
+                let a = columns[j];
+                let b = columns[j + 1];
+                let pairs = _mm256_set_m128i(_mm_unpackhi_epi8(a, b), _mm_unpacklo_epi8(a, b));
+                let pairs = _mm512_cvtepu16_epi32(pairs);
+                let spaced = _mm512_and_si512(
+                    _mm512_or_si512(pairs, _mm512_slli_epi32::<8>(pairs)),
+                    _mm512_set1_epi32(0x00ff00ff),
+                );
+                let nibbles = _mm512_and_si512(
+                    _mm512_or_si512(spaced, _mm512_slli_epi32::<4>(spaced)),
+                    _mm512_set1_epi32(0x0f0f0f0f),
+                );
+                let block = 2 * (offset + j);
+                let table = self.table.as_ptr().add(block * 16);
+                let remaining = self.blocks - block;
+                let tables = if remaining >= 4 {
+                    _mm512_loadu_si512(table.cast())
+                } else {
+                    // Zero the missing tables, including an unused high nibble.
+                    _mm512_maskz_loadu_epi8((1u64 << (remaining * 16)) - 1, table.cast())
+                };
+                let indices = _mm512_or_si512(nibbles, _mm512_set1_epi32(0x30201000));
+                let values = _mm512_permutexvar_epi8(indices, tables);
+                // Each pair is at most 510, so maddubs cannot saturate.
+                let sums = _mm512_maddubs_epi16(values, _mm512_set1_epi8(1));
+                let weight = self.weights[block / 4] as i16;
+                total = _mm512_add_epi32(total, _mm512_madd_epi16(sums, _mm512_set1_epi16(weight)));
+            }
+        }
+        let mut out = [0u32; 16];
+        _mm512_storeu_si512(out.as_mut_ptr().cast(), total);
+        out
+    }
+
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
     unsafe fn sums_vbmi(&self, rows: [&[u8]; 16]) -> [u32; 16] {
@@ -1000,12 +1052,18 @@ mod tests {
                     let lut = FastLut::new(blocks, bits, value).unwrap();
                     let want = lut.sums_scalar(rows);
                     #[cfg(target_arch = "x86_64")]
-                    if bits == 8
-                        && std::is_x86_feature_detected!("avx512f")
+                    if std::is_x86_feature_detected!("avx512f")
                         && std::is_x86_feature_detected!("avx512bw")
                         && std::is_x86_feature_detected!("avx512vbmi")
                     {
-                        assert_eq!(unsafe { lut.sums_vbmi(rows) }, want, "blocks={blocks}");
+                        let scores = unsafe {
+                            if bits == 4 {
+                                lut.sums_nibbles_vbmi(rows)
+                            } else {
+                                lut.sums_vbmi(rows)
+                            }
+                        };
+                        assert_eq!(scores, want, "bits={bits} blocks={blocks}");
                     }
                     #[cfg(target_arch = "x86_64")]
                     if std::is_x86_feature_detected!("avx2") {
@@ -1049,12 +1107,18 @@ mod tests {
                 let saturated = vec![255; bytes];
                 let rows = [saturated.as_slice(); 16];
                 #[cfg(target_arch = "x86_64")]
-                if bits == 8
-                    && std::is_x86_feature_detected!("avx512f")
+                if std::is_x86_feature_detected!("avx512f")
                     && std::is_x86_feature_detected!("avx512bw")
                     && std::is_x86_feature_detected!("avx512vbmi")
                 {
-                    assert_eq!(unsafe { lut.sums_vbmi(rows) }, lut.sums_scalar(rows));
+                    let scores = unsafe {
+                        if bits == 4 {
+                            lut.sums_nibbles_vbmi(rows)
+                        } else {
+                            lut.sums_vbmi(rows)
+                        }
+                    };
+                    assert_eq!(scores, lut.sums_scalar(rows));
                 }
                 assert_eq!(
                     lut.sums_scalar(rows),

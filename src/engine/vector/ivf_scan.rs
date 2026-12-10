@@ -552,7 +552,19 @@ impl IvfQuery {
                 return;
             }
         }
-        for pos in (0..len).step_by(4) {
+        // Consecutive affine postings share a page and query weights. Score
+        // complete groups without padding; the four-row loop handles the tail.
+        let mut start = 0;
+        if let Self::Affine(q) = self {
+            while len - start >= 8 {
+                let rows: [_; 8] = std::array::from_fn(|j| record(start + j).0);
+                for (j, (low, high)) in q.bounds_batch(rows).into_iter().enumerate() {
+                    threshold = visit(start + j, low, high);
+                }
+                start += 8;
+            }
+        }
+        for pos in (start..len).step_by(4) {
             let live = (len - pos).min(4);
             let rows = std::array::from_fn(|j| record(pos + j.min(live - 1)));
             let bounds = self.bounds4(&rows, threshold);
@@ -565,7 +577,7 @@ impl IvfQuery {
     #[inline]
     pub(super) fn bounds4(&self, rows: &[(&[u8], &[u8]); 4], threshold: f64) -> [(f64, f64); 4] {
         match self {
-            Self::Affine(q) => q.bounds_batch4(rows.map(|r| r.0)),
+            Self::Affine(q) => q.bounds_batch(rows.map(|r| r.0)),
             Self::Projected(q) => q.bounds4(rows, threshold),
         }
     }
