@@ -27005,6 +27005,8 @@ fn integer_literal(expr: &Expr) -> Option<i64> {
 }
 
 pub(crate) fn normalize_select_predicates(db: &Database, select: &mut Select) {
+    rewrite_isnull_predicates(select);
+    rewrite_date_format_predicates(db, select);
     rewrite_not_null_temporal_is_null_in_where(db, select);
     if let Some(e) = select.selection.take() {
         select.selection = drop_trivially_true(factor_common_or_conjuncts(normalize_expr(e)));
@@ -27040,6 +27042,256 @@ pub(crate) fn normalize_select_predicates(db: &Database, select: &mut Select) {
     if decorrelate_enabled() {
         rewrite_subqueries_to_semi_anti(db, select);
     }
+}
+
+/// Turn boolean `ISNULL(x)` / `NOT ISNULL(x)` predicates into the native
+/// `IS NULL` / `IS NOT NULL` forms before the regular predicate normalizer
+/// runs. This exposes the null test to index/zone-map analysis and avoids
+/// evaluating a scalar function for every joined row.
+fn rewrite_isnull_predicates(select: &mut Select) {
+    let Some(selection) = select.selection.take() else {
+        return;
+    };
+    select.selection = Some(rewrite_isnull_expr(selection));
+}
+
+fn rewrite_isnull_expr(expr: Expr) -> Expr {
+    match expr {
+        Expr::Binary { left, op, right } if op == BinaryOp::And || op == BinaryOp::Or => {
+            Expr::Binary {
+                left: Box::new(rewrite_isnull_expr(*left)),
+                op,
+                right: Box::new(rewrite_isnull_expr(*right)),
+            }
+        }
+        Expr::Unary {
+            op: UnaryOp::Not,
+            expr: inner,
+        } => match *inner {
+            Expr::Function { name, args, .. }
+                if name.eq_ignore_ascii_case("ISNULL") && args.len() == 1 =>
+            {
+                Expr::IsNotNull(Box::new(args[0].clone()))
+            }
+            other => Expr::Unary {
+                op: UnaryOp::Not,
+                expr: Box::new(other),
+            },
+        },
+        Expr::Function { name, args, .. }
+            if name.eq_ignore_ascii_case("ISNULL") && args.len() == 1 =>
+        {
+            Expr::IsNull(Box::new(args[0].clone()))
+        }
+        other => other,
+    }
+}
+
+/// Rewrite the common `DATE_FORMAT(datetime_col, '%Y-%m-%d') <op> 'YYYY-MM-DD'`
+/// shape into a direct range on `datetime_col`. MySQL compatibility is
+/// preserved for valid DATE/DATETIME values because a date string compares
+/// lexicographically by day, while the rewritten bound lets the planner use a
+/// normal index and zone map instead of evaluating the formatting function for
+/// every row. The original form is left untouched when the column is not
+/// temporal or the literal/format is not a fixed calendar-day expression.
+fn rewrite_date_format_predicates(db: &Database, select: &mut Select) {
+    // Invalid/zero calendar components have tagged scalar ordering that a
+    // normal temporal range cannot reproduce. Leave such sessions on the
+    // original expression rather than risk changing rows or warnings.
+    if crate::engine::expr::session_temporal_sql_mode_bits()
+        & crate::engine::api::TEMPORAL_MODE_ALLOW_INVALID_DATES
+        != 0
+    {
+        return;
+    }
+    let Some(selection) = select.selection.take() else {
+        return;
+    };
+    select.selection = Some(rewrite_date_format_expr(db, select, selection));
+}
+
+fn rewrite_date_format_expr(db: &Database, select: &Select, expr: Expr) -> Expr {
+    match expr {
+        Expr::Binary { left, op, right } if op == BinaryOp::And => Expr::Binary {
+            left: Box::new(rewrite_date_format_expr(db, select, *left)),
+            op,
+            right: Box::new(rewrite_date_format_expr(db, select, *right)),
+        },
+        Expr::Binary { left, op, right } => {
+            let Some(rewritten) = rewrite_date_format_comparison(db, select, &left, op, &right)
+                .or_else(|| {
+                    rewrite_date_format_comparison(db, select, &right, flip_cmp(op), &left)
+                })
+            else {
+                return Expr::Binary { left, op, right };
+            };
+            rewritten
+        }
+        other => other,
+    }
+}
+
+fn rewrite_date_format_comparison(
+    db: &Database,
+    select: &Select,
+    left: &Expr,
+    op: BinaryOp,
+    right: &Expr,
+) -> Option<Expr> {
+    let (column, format) = date_format_column_and_format(left)?;
+    let format = match format {
+        Value::String(value) => value,
+        _ => return None,
+    };
+    if format != "%Y-%m-%d" || !date_format_column_is_temporal(db, select, &column) {
+        return None;
+    }
+    let day = date_literal_day(right)?;
+    let start = Expr::Literal(crate::parser::Literal::String(format!(
+        "{} 00:00:00",
+        day.format("%Y-%m-%d")
+    )));
+    let next = Expr::Literal(crate::parser::Literal::String(format!(
+        "{} 00:00:00",
+        day.checked_add_signed(chrono::Duration::try_days(1)?)?
+            .format("%Y-%m-%d")
+    )));
+    let column = Box::new(column);
+    Some(match op {
+        BinaryOp::GtEq => Expr::Binary {
+            left: column,
+            op,
+            right: Box::new(start),
+        },
+        // DATE_FORMAT strips the time, so `> day` means the next calendar
+        // day or later; `< day` excludes the whole day on the other side.
+        BinaryOp::Gt => Expr::Binary {
+            left: column,
+            op: BinaryOp::GtEq,
+            right: Box::new(next),
+        },
+        BinaryOp::Lt => Expr::Binary {
+            left: column,
+            op,
+            right: Box::new(start),
+        },
+        BinaryOp::LtEq => Expr::Binary {
+            left: column,
+            op: BinaryOp::Lt,
+            right: Box::new(next),
+        },
+        BinaryOp::Eq => Expr::Binary {
+            left: Box::new(Expr::Binary {
+                left: column.clone(),
+                op: BinaryOp::GtEq,
+                right: Box::new(start),
+            }),
+            op: BinaryOp::And,
+            right: Box::new(Expr::Binary {
+                left: column,
+                op: BinaryOp::Lt,
+                right: Box::new(next),
+            }),
+        },
+        _ => return None,
+    })
+}
+
+fn date_format_column_and_format(expr: &Expr) -> Option<(Expr, Value)> {
+    match expr {
+        Expr::Function { name, args, .. } if name.eq_ignore_ascii_case("DATE_FORMAT") => {
+            if args.len() != 2 {
+                return None;
+            }
+            Some((args[0].clone(), expr_literal_value(&args[1])?))
+        }
+        Expr::Function { name, args, .. } if name.eq_ignore_ascii_case("DATE") => {
+            if args.len() != 1 {
+                return None;
+            }
+            Some((args[0].clone(), Value::String("%Y-%m-%d".to_string())))
+        }
+        _ => None,
+    }
+}
+
+fn date_literal_day(expr: &Expr) -> Option<chrono::NaiveDate> {
+    // The historical query shape uses `STR_TO_DATE('2026-11-01',
+    // '%Y-%m-%d')` rather than a bare string. Treat that constant form as
+    // the same calendar day so the rewrite applies without requiring the
+    // caller to edit the SQL.
+    if let Expr::Function { name, args, .. } = expr {
+        if name.eq_ignore_ascii_case("STR_TO_DATE") && args.len() == 2 {
+            let text = match expr_literal_value(&args[0])? {
+                Value::String(text) => text,
+                _ => return None,
+            };
+            let format = match expr_literal_value(&args[1])? {
+                Value::String(format) => format,
+                _ => return None,
+            };
+            if format == "%Y-%m-%d" {
+                return chrono::NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d").ok();
+            }
+        }
+    }
+    let text = match expr_literal_value(expr)? {
+        Value::String(text) => text,
+        _ => return None,
+    };
+    chrono::NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d").ok()
+}
+
+fn date_format_column_is_temporal(db: &Database, select: &Select, expr: &Expr) -> bool {
+    let (qualifier, column) = match expr {
+        Expr::Identifier(column) => (None, column.as_str()),
+        Expr::CompoundIdentifier(parts) if !parts.is_empty() => {
+            let column = parts.last().unwrap().as_str();
+            let qualifier = (parts.len() >= 2).then(|| parts[parts.len() - 2].as_str());
+            (qualifier, column)
+        }
+        _ => return false,
+    };
+
+    let mut matches = 0usize;
+    let mut temporal = false;
+    let mut consider = |table_ref: &crate::parser::TableRef| {
+        let Ok(table) = db.table(&table_ref.name) else {
+            return;
+        };
+        if let Some(qualifier) = qualifier {
+            let matches_qualifier = [
+                Some(table_ref.name.as_str()),
+                table_ref.name.rsplit('.').next(),
+                table_ref.alias.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|name| name.eq_ignore_ascii_case(qualifier));
+            if !matches_qualifier {
+                return;
+            }
+        }
+        let Some(found) = table
+            .columns
+            .iter()
+            .find(|candidate| candidate.name.eq_ignore_ascii_case(column))
+        else {
+            return;
+        };
+        matches += 1;
+        temporal |= matches!(
+            found.data_type,
+            crate::storage::DataTypeKind::Date | crate::storage::DataTypeKind::DateTime { .. }
+        );
+    };
+    for table_ref in &select.from {
+        consider(table_ref);
+    }
+    for join in &select.joins {
+        consider(&join.table);
+    }
+    matches == 1 && temporal
 }
 
 /// MySQL's legacy zero-date compatibility rule is clause-sensitive:

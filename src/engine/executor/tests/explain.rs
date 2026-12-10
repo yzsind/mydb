@@ -826,6 +826,61 @@ fn select_rejects_ambiguous_projection_columns_before_execution() {
 }
 
 #[test]
+fn date_format_predicate_rewrites_to_indexable_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open_test_engine(dir.path());
+
+    engine
+        .execute(
+            "CREATE TABLE date_format_filter (\
+                 id INT PRIMARY KEY, \
+                 login_time DATETIME, \
+                 KEY idx_login_time (login_time))",
+        )
+        .unwrap();
+    engine
+        .execute(
+            "INSERT INTO date_format_filter VALUES \
+                 (1, '2026-10-31 23:59:59'), \
+                 (2, '2026-11-01 00:00:00'), \
+                 (3, '2026-11-01 12:34:56'), \
+                 (4, '2026-11-02 00:00:00')",
+        )
+        .unwrap();
+
+    let QueryResponse::ResultSet(explain) = engine
+        .execute(
+            "EXPLAIN SELECT id FROM date_format_filter AS l \
+             WHERE DATE_FORMAT(l.login_time, '%Y-%m-%d') >= STR_TO_DATE('2026-11-01', '%Y-%m-%d') \
+             ORDER BY id",
+        )
+        .unwrap()
+    else {
+        panic!("expected explain result set");
+    };
+    assert_eq!(explain.rows[0][4], Value::String("range".into()));
+    assert_eq!(explain.rows[0][6], Value::String("idx_login_time".into()));
+
+    let rows = response_rows(
+        engine
+            .execute(
+                "SELECT id FROM date_format_filter AS l \
+                 WHERE DATE_FORMAT(l.login_time, '%Y-%m-%d') >= STR_TO_DATE('2026-11-01', '%Y-%m-%d') \
+                 ORDER BY id",
+            )
+            .unwrap(),
+    );
+    assert_eq!(
+        rows,
+        vec![
+            vec![Value::Int(2)],
+            vec![Value::Int(3)],
+            vec![Value::Int(4)]
+        ]
+    );
+}
+
+#[test]
 fn explain_sysbench_point_select_uses_primary_index() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open_test_engine(dir.path());
@@ -4058,8 +4113,7 @@ fn multiway_star_join_tree_and_analyze_keep_costed_join_path() {
         .filter(|line| line.contains("on region") && line.contains("actual time="))
     {
         assert!(
-            region_line.contains(" rows=1 loops=1")
-                || region_line.contains(" rows_per_loop=1.000"),
+            region_line.contains(" rows=1 loops=1") || region_line.contains(" rows_per_loop=1.000"),
             "streaming clone stats must stay attached to the one-row region scan per execution, not a reused-address join node: {region_line}\n{analyzed}"
         );
     }
@@ -4681,7 +4735,10 @@ fn hash_join_ndv_range_cap_respects_key_type_and_precision() {
                 .unwrap();
             engine.execute(&format!("ANALYZE TABLE {table}")).unwrap();
         }
-        let tree = explain_single_text(&engine, "EXPLAIN FORMAT=TREE SELECT /*+ HASH_JOIN(ndv_probe) */ COUNT(*) FROM ndv_probe JOIN ndv_build ON ndv_probe.id=ndv_build.id");
+        let tree = explain_single_text(
+            &engine,
+            "EXPLAIN FORMAT=TREE SELECT /*+ HASH_JOIN(ndv_probe) */ COUNT(*) FROM ndv_probe JOIN ndv_build ON ndv_probe.id=ndv_build.id",
+        );
         assert_eq!(
             join_rows_estimate(&tree, "Hash join"),
             20,
@@ -7763,7 +7820,9 @@ fn unique_build_join_probe_groups_use_typed_batches() {
         .unwrap();
     engine.execute("INSERT INTO distinct_fact VALUES (1,10,'2020-01-01'),(1,10,'2020-01-01'),(2,NULL,'2020-01-02'),(3,30,NULL),(4,40,'2020-01-04'),(NULL,50,NULL)").unwrap();
     for projection in ["f.a,f.b"] {
-        let sql = format!("SELECT /*+ HASH_JOIN(f,d) */ {projection} FROM distinct_fact f JOIN distinct_dim d ON f.k=d.k GROUP BY f.a,f.b");
+        let sql = format!(
+            "SELECT /*+ HASH_JOIN(f,d) */ {projection} FROM distinct_fact f JOIN distinct_dim d ON f.k=d.k GROUP BY f.a,f.b"
+        );
         let text = explain_single_text(&engine, &format!("EXPLAIN ANALYZE FORMAT=TREE {sql}"));
         assert!(!text.contains("aggregate_mode=join_matches"), "{text}");
         assert!(text.contains("actual time="), "{text}");
@@ -7790,7 +7849,9 @@ fn explain_analyze_ranked_rollup_keeps_consumer_bound_and_single_loop() {
         .execute(&format!("INSERT INTO rank_rollup VALUES {values}"))
         .unwrap();
     for kind in ["RANK", "DENSE_RANK", "ROW_NUMBER"] {
-        let query = format!("SELECT * FROM (SELECT g,h,s,{kind}() OVER (PARTITION BY g ORDER BY s DESC) rk FROM (SELECT g,h,SUM(v) s FROM rank_rollup GROUP BY g,h WITH ROLLUP) r) w WHERE rk <= 2 ORDER BY g,h LIMIT 100");
+        let query = format!(
+            "SELECT * FROM (SELECT g,h,s,{kind}() OVER (PARTITION BY g ORDER BY s DESC) rk FROM (SELECT g,h,SUM(v) s FROM rank_rollup GROUP BY g,h WITH ROLLUP) r) w WHERE rk <= 2 ORDER BY g,h LIMIT 100"
+        );
         for query in [
             query.clone(),
             format!("WITH ranked AS ({query}) SELECT * FROM ranked"),
@@ -7825,7 +7886,10 @@ fn explain_analyze_ranked_rollup_keeps_consumer_bound_and_single_loop() {
             }
         }
     }
-    let unbounded = explain_single_text(&engine, "EXPLAIN ANALYZE SELECT * FROM (SELECT g,h,SUM(v) s FROM rank_rollup GROUP BY g,h WITH ROLLUP) r");
+    let unbounded = explain_single_text(
+        &engine,
+        "EXPLAIN ANALYZE SELECT * FROM (SELECT g,h,SUM(v) s FROM rank_rollup GROUP BY g,h WITH ROLLUP) r",
+    );
     let line = unbounded
         .lines()
         .find(|line| line.contains("rollup aggregate"))
