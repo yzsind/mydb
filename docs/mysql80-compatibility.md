@@ -354,12 +354,18 @@ for syntax and operational limits.
 The UCA 9.0 collations implemented for SQL use are `utf8mb4_0900_ai_ci` and `utf8mb4_0900_bin`. Other registered `utf8mb4_*0900*` variants, including accent-sensitive and locale-tailored variants, return error 1235 when selected by name or handshake ID and are not marked compiled in collation metadata. They do not silently fall back to approximate Unicode comparisons.
 
 UCA 5.2 (`*_unicode_520_ci`), unimplemented locale-tailored legacy UCA
-variants, `gbk_chinese_ci`, `gb18030_chinese_ci`, and `latin1_general_cs`
-are also rejected with 1235 instead of using approximate weights. Use an
+variants and `latin1_general_cs` are also rejected with 1235 instead of using approximate weights. Use an
 implemented Unicode collation or an explicitly selected binary collation
 such as `gbk_bin` when only byte ordering is required. A conversion or
 introducer that selects an unimplemented default collation is also rejected;
 charset encoding support alone does not imply locale comparison support.
+
+GBK and GB18030 support their default `gbk_chinese_ci` and
+`gb18030_chinese_ci` collations, including `SET NAMES`, comparisons, LIKE,
+indexes and weight strings. GB18030 uses MySQL 8.0.46's GB18030-2005 mappings;
+web-encoding extensions such as standalone `0x80` are not accepted. latin1
+binary ordering uses latin1 character codes, and legacy case conversion
+respects the source charset's repertoire. See [Character sets and collations](character-sets.md).
 
 BOOLEAN is a TINYINT-compatible alias. wodenbase does not implement the physical
 row formats of the MySQL storage engines; `ENGINE=InnoDB` is a compatibility

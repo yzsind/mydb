@@ -1593,6 +1593,7 @@ pub(crate) fn table_header_from_dd_row(
             "zero catalog table or generation identity",
         ));
     }
+    crate::charset::validate_charset_collation_pair(&r_str(trow, 5), &r_str(trow, 6))?;
     let table_options: crate::storage::schema::TableOptions = r_json(trow, 18)?;
     Ok(Arc::new(TableSchema {
         id: r_u64(trow, 0),
@@ -1741,6 +1742,9 @@ fn catalog_from_dd_rows_with_auth(
     set: &DdRowSet,
     auth: AuthCatalog,
 ) -> Result<Catalog, crate::types::QueryError> {
+    for row in &set.schemata {
+        crate::charset::validate_charset_collation_pair(&r_str(row, 1), &r_str(row, 2))?;
+    }
     let check = |rows: &[Vec<Value>],
                  column: usize,
                  allowed: &[&str]|
@@ -2044,6 +2048,25 @@ fn catalog_from_dd_rows_with_auth(
         }
         validate_global_index_members(&table)?;
         validate_persisted_layouts(&table)?;
+        crate::charset::validate_charset_collation_pair(&table.charset, &table.collation)?;
+        for column in &table.columns {
+            if let Some(name) = &column.charset {
+                crate::charset::resolve_charset(name)?;
+            }
+            if let Some(name) = &column.collation {
+                let info = crate::charset::resolve_collation(name)?;
+                if let Some(charset) = &column.charset {
+                    crate::charset::validate_charset_collation_pair(charset, info.name)?;
+                }
+            }
+        }
+        for index in &table.indexes {
+            for part in index.key_expressions.iter().flatten() {
+                if let Some(id) = part.collation_id {
+                    crate::charset::resolve_collation_id_checked(id)?;
+                }
+            }
+        }
         table.build_column_index();
         table.compile_index_predicates()?;
         table.stats = match super::stats_store::load(set, &table) {
@@ -2885,6 +2908,21 @@ fn event_status_from(s: &str) -> EventStatusSchema {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mainstream_catalog_rejects_invalid_or_unimplemented_collations() {
+        for name in ["missing", "utf8mb4_0900_as_cs"] {
+            let mut set = catalog_to_dd_rows(&sample_catalog()).unwrap();
+            table_header_from_dd_row(&set.tables[0]).unwrap();
+            set.tables[0][6] = sv(name);
+            assert!(catalog_from_dd_rows(&set).is_err());
+            assert!(table_header_from_dd_row(&set.tables[0]).is_err());
+            let mut set = catalog_to_dd_rows(&sample_catalog()).unwrap();
+            set.columns[0][14] = sv("latin1");
+            set.columns[0][15] = sv("utf8mb4_bin");
+            assert_eq!(catalog_from_dd_rows(&set).unwrap_err().code(), 1253);
+        }
+    }
 
     #[test]
     fn statistics_above_one_mib_roundtrip_without_loss() {

@@ -150,6 +150,9 @@ pub(crate) fn like_prefix_key_parts(
         Value::String(prefix.to_string())
     };
     let low = index.apply_prefix_to_key_part(pos, KeyPart::for_target(value, target).ok()?);
+    if let Some(bounds) = low.like_order_bounds() {
+        return Some(bounds);
+    }
     let high_value = match &low {
         KeyPart::Bytes(bytes) => {
             let mut next = bytes.clone();
@@ -468,6 +471,9 @@ pub(crate) fn build_range_bounds(
             key: IndexKey::from(high_parts),
             inclusive: false,
         })
+    } else if prefix_parts.is_some() {
+        // An empty or maximal encoded prefix has no finite upper endpoint.
+        None
     } else {
         range.high.as_ref().and_then(|(value, inclusive)| {
             high_parts.push(convert(value.clone(), range_target)?);

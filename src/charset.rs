@@ -5,13 +5,14 @@ use wodenbase_charset::{Error, ErrorKind};
 
 pub use wodenbase_charset::{
     collation_id, collation_key, collation_key_by_id, collation_key_by_id_into,
-    collation_name_for_id, collation_search_key_by_id_into, collations, compare_strings,
-    compare_strings_by_id, compute_pad_space, default_collation_info, default_collation_is_ci,
-    default_compare_strings, default_string_key, default_string_key_into,
-    encode_string_lossy_cow_info, like_chars_equal, like_chars_equal_for_info,
-    normalize_charset_name, normalize_collation_name, resolve_collation_id, resolve_result_charset,
-    weight_string, with_collation_key_by_id, with_default_string_key, CharsetInfo, CollationInfo,
-    BINARY_COLLATION_ID, CHARSETS, DEFAULT_CHARSET, DEFAULT_COLLATION, UTF8MB4_0900_AI_CI_ID,
+    collation_name_for_id, collation_order_prefix_by_id_into, collation_search_key_by_id_into,
+    collations, compare_string_to_order_key, compare_strings, compare_strings_by_id,
+    compute_pad_space, default_collation_info, default_collation_is_ci, default_compare_strings,
+    default_string_key, default_string_key_into, encode_string_lossy_cow_info, legacy_case_char,
+    like_chars_equal, like_chars_equal_for_info, normalize_charset_name, normalize_collation_name,
+    resolve_collation_id, resolve_result_charset, weight_string, with_collation_key_by_id,
+    with_default_string_key, CharsetInfo, CollationInfo, BINARY_COLLATION_ID, CHARSETS,
+    DEFAULT_CHARSET, DEFAULT_COLLATION, UTF8MB4_0900_AI_CI_ID,
 };
 
 pub(crate) use wodenbase_charset::{
@@ -86,6 +87,11 @@ pub fn validate_text_for_charset(charset: &str, value: &str) -> Result<(), Query
 #[inline]
 pub fn decode_bytes(charset: &str, bytes: &[u8]) -> Result<String, QueryError> {
     wodenbase_charset::decode_bytes(charset, bytes).map_err(query_error)
+}
+
+#[inline]
+pub(crate) fn decode_literal_bytes(charset: &str, bytes: &[u8]) -> Result<String, QueryError> {
+    wodenbase_charset::decode_literal_bytes(charset, bytes).map_err(query_error)
 }
 
 #[inline]

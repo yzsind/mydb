@@ -646,6 +646,10 @@ fn run_checked_compiled_select(
         ))
     } else {
         charge_prepared_select_question(session).and_then(|()| {
+            for check in &compiled.charset_parameters {
+                check.validate()?;
+            }
+
             if compiled.access_cost_current(db) {
                 return execute_compiled_select(db, txn, select, compiled);
             }
