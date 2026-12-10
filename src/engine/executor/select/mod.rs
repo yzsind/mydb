@@ -5314,7 +5314,7 @@ pub(super) fn describe_statement_columns<'q>(
         )?
         .columns()),
         crate::parser::QueryRef::Other(Statement::ReplicationAdmin { sql }) => {
-            Ok(crate::replication_sql::admin_result_columns(sql))
+            Ok(crate::replication::sql::admin_result_columns(sql))
         }
         crate::parser::QueryRef::Other(Statement::BinlogAdmin { sql }) => {
             crate::binlog::admin_result_columns(sql)

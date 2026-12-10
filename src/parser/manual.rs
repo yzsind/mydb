@@ -2190,7 +2190,7 @@ pub(super) fn parse_manual_mysql_admin_statement(sql: &str) -> Option<Statement>
                 let alter = format!("ALTER TABLE {target} ANALYZE PARTITION {names}");
                 if let Ok(Statement::AlterTable(mut stmt)) = parse_statement(&alter) {
                     if stmt.actions.is_empty() && stmt.partition_actions.len() == 1 {
-                        if let crate::parser_partition::PartitionAction::AnalyzePartitions(
+                        if let crate::parser::partition::PartitionAction::AnalyzePartitions(
                             targets,
                         ) = stmt.partition_actions.remove(0)
                         {

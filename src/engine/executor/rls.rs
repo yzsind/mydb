@@ -334,7 +334,7 @@ pub(super) fn enforce_statement(
         {
             whole_table.push(alter.table.as_str());
             for action in &alter.partition_actions {
-                if let crate::parser_partition::PartitionAction::ExchangePartition {
+                if let crate::parser::partition::PartitionAction::ExchangePartition {
                     table, ..
                 } = action
                 {

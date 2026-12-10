@@ -30,7 +30,9 @@ impl ReplicationShow {
 
     pub(crate) fn columns(self) -> Vec<Column> {
         match self {
-            Self::Status { legacy } => crate::replication_types::ReplicationStatus::columns(legacy),
+            Self::Status { legacy } => {
+                crate::replication::types::ReplicationStatus::columns(legacy)
+            }
             Self::RelaylogEvents => show_relaylog_events_columns(),
         }
     }
@@ -238,11 +240,11 @@ mod tests {
         ] {
             assert_eq!(ReplicationShow::classify(sql), expected, "{sql}");
         }
-        let modern = crate::replication_types::ReplicationStatus::columns(false);
-        let legacy = crate::replication_types::ReplicationStatus::columns(true);
+        let modern = crate::replication::types::ReplicationStatus::columns(false);
+        let legacy = crate::replication::types::ReplicationStatus::columns(true);
         assert_eq!(
             legacy,
-            crate::replication_columns::to_legacy_slave_status_columns(modern.clone())
+            crate::replication::columns::to_legacy_slave_status_columns(modern.clone())
         );
         assert_eq!(admin_result_columns("SHOW REPLICA STATUS"), modern);
         assert_eq!(admin_result_columns("SHOW SLAVE STATUS"), legacy);

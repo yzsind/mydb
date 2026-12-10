@@ -55,7 +55,7 @@
       "src/mysql/session.rs": "bb8f4fd2b8febb4b5032463a92fc6d9a6ec285b1bc5d55bb81a3ef310d487c04",
       "src/binlog.rs": "bda6e9bf3ddb4d9f0bf40ba5f103dc3780c1864d89b070c0a29c841b927936f2",
       "src/mysql/peer_monitor.rs": "e6d9d4449d477db893e121eaf982b69d5a2c3f9be71994c161cfd3b97cdb15d1",
-      "src/replication.rs": "598cfc8ad289d0211fec5b36c85969305520a35ffeab2190ed13246bfb219e6e",
+      "src/replication.rs": "5ac58a9ff22cb5ac9abcbe63d0f63655046ab8ccc541bc77375635e2ecfdf079",
       "vendor/mysql/src/conn/binlog_stream.rs": "f14873576774249f304b8150a7b153800c61b3f88a5ca260370bcc1ae0e931bf",
       "vendor/mysql_common/src/proto/codec/mod.rs": "672b95da6209829f3af925aaab58a743e5e4787c71dee4ee8d4feb2052b0f5f2"
     },
@@ -79,7 +79,7 @@
       "src/engine/executor/tests/github_release_audit.rs",
       "src/engine/executor/tests/prepared_numeric.rs",
       "src/mysql/session/prepared_explain_tests.rs",
-      "src/replication_audit_1128_tests.rs",
+      "src/replication/audit_1128_tests.rs",
       "src/engine/executor/events.rs",
       "src/binlog/release_audit_tests.rs",
       "src/engine/executor/tests/graph.rs",

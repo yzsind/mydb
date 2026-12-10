@@ -1651,7 +1651,7 @@ fn parses_analyze_table_partition_compatibility_syntax() {
         stmt,
         Statement::AnalyzeTable {
             tables: vec!["t".to_string()],
-            partitions: Some(crate::parser_partition::PartitionTargets::Names(vec![
+            partitions: Some(crate::parser::partition::PartitionTargets::Names(vec![
                 "p0".into(),
                 "p1".into()
             ])),
