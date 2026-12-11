@@ -207,11 +207,12 @@ mod windows {
             crate::util::file::read_exact_at_counted(self, output, offset, true, None).map(|_| ())
         }
 
-        pub(crate) fn read_exact_at_uninit(
+        pub(crate) fn read_exact_at_uninit_counted(
             &self,
             mut output: &mut [std::mem::MaybeUninit<u8>],
             mut offset: u64,
-        ) -> io::Result<()> {
+        ) -> io::Result<u64> {
+            let mut calls = 0;
             while !output.is_empty() {
                 // SAFETY: transfer writes to the live allocation and completes
                 // before return. No initialized-byte reference is created.
@@ -224,12 +225,13 @@ mod windows {
                 if count == 0 {
                     return Err(io::ErrorKind::UnexpectedEof.into());
                 }
+                calls += 1;
                 offset = offset
                     .checked_add(count as u64)
                     .ok_or(io::ErrorKind::InvalidInput)?;
                 output = &mut output[count..];
             }
-            Ok(())
+            Ok(calls)
         }
 
         pub(crate) fn write_all_at(&self, mut input: &[u8], mut offset: u64) -> io::Result<()> {

@@ -2522,7 +2522,6 @@ fn execute_load_data_fast_parallel_inner(
     // so the writer can allocate identities in input order before appending it
     // to the same shadow stream. Non-shadow and binlog paths retain the
     // authoritative coordinator route.
-    let workers = degree;
     let auto_increment_idx = table.auto_increment_column_index();
     let no_auto_value_on_zero = crate::engine::expr::session_temporal_sql_mode_bits()
         & crate::engine::api::SQL_MODE_NO_AUTO_VALUE_ON_ZERO
@@ -2541,7 +2540,7 @@ fn execute_load_data_fast_parallel_inner(
     // Acquire the table X lock and create the unreachable generation before
     // workers start. Eligibility is revalidated under that lock by storage,
     // closing the empty-table race with a concurrent writer.
-    let shadow_builder = if use_shadow_generation {
+    let mut shadow_builder = if use_shadow_generation {
         #[cfg(test)]
         BEFORE_SHADOW_OPEN_TEST_HOOK.with(|hook| {
             if let Some(hook) = hook.borrow_mut().take() {
@@ -2556,6 +2555,11 @@ fn execute_load_data_fast_parallel_inner(
     } else {
         None
     };
+    let dedicated_index = match &mut shadow_builder {
+        Some(builder) => builder.start_ordered_load_feed(degree)?,
+        None => false,
+    };
+    let workers = degree - usize::from(dedicated_index);
     let use_shadow_generation = shadow_builder.is_some();
     let writer_encode =
         crate::binlog::enabled() || (auto_increment_idx.is_some() && !use_shadow_generation);
@@ -2679,11 +2683,6 @@ fn execute_load_data_fast_parallel_inner(
                     } else {
                         Vec::new()
                     };
-                    let mut payloads: Vec<Vec<u8>> = if writer_encode {
-                        Vec::new()
-                    } else {
-                        Vec::with_capacity(row_count)
-                    };
                     let mut auto_increment_needs_assignment = false;
                     let mut explicit_auto_increment_max = 0u64;
                     // In the worker-encode path we build a single compact
@@ -2724,14 +2723,37 @@ fn execute_load_data_fast_parallel_inner(
                                 .escaped_by
                                 .is_none_or(|escape| memchr(escape, &raw_batch.data).is_none())
                     });
+                    let mut packed = direct_program
+                        .filter(|_| {
+                            plain_ascii_batch
+                                && use_shadow_generation
+                                && auto_increment_idx.is_none()
+                        })
+                        .and_then(|program| {
+                            PackedLoadRows::try_new(program, row_count, raw_batch.data.len())
+                        });
+                    let mut payloads = if writer_encode || packed.is_some() {
+                        Vec::new()
+                    } else {
+                        Vec::with_capacity(row_count)
+                    };
                     let mut direct_decode_rows = 0u64;
                     let mut direct_decode_fallback_rows = 0u64;
                     for (offset, line) in raw_batch.lines().enumerate() {
                         LOAD_DIAGNOSTIC_ROW
                             .with(|row| row.set(raw_batch.first_row + offset as u64));
                         row_scratch.clear();
-                        let direct_payload = match direct_program {
+                        let mut individual = Vec::new();
+                        let output = if let Some(rows) = &mut packed {
+                            rows.reserve_row(rows.prefix_bytes.saturating_add(line.len()))?;
+                            &mut rows.bytes
+                        } else {
+                            &mut individual
+                        };
+                        let start = output.len();
+                        let direct = match direct_program {
                             Some(program) => program.decode_encode(
+                                output,
                                 line,
                                 plain_ascii_batch,
                                 txn_id,
@@ -2740,13 +2762,19 @@ fn execute_load_data_fast_parallel_inner(
                                 &mut per_index_keys,
                                 &mut explicit_auto_increment_max,
                             )?,
-                            None => None,
+                            None => false,
                         };
-                        if let Some(payload) = direct_payload {
+                        if direct {
                             direct_decode_rows += 1;
-                            payloads.push(payload);
+                            if let Some(rows) = &mut packed {
+                                rows.ends.push(rows.bytes.len());
+                            } else {
+                                payloads.push(individual);
+                            }
                             continue;
                         } else {
+                            // The trial decoder may have written a row prefix.
+                            output.truncate(start);
                             if direct_program.is_some() {
                                 direct_decode_fallback_rows += 1;
                             }
@@ -2929,9 +2957,16 @@ fn execute_load_data_fast_parallel_inner(
                             if observe_zone_map {
                                 zone_map_worker_batch.observe_row(&table, values_ref);
                             }
-                            payloads.push(crate::storage::encode_visible_row_payload(
+                            let payload = crate::storage::encode_visible_row_payload(
                                 values_ref, &codec, txn_id,
-                            )?);
+                            )?;
+                            if let Some(rows) = &mut packed {
+                                rows.reserve_row(payload.len())?;
+                                rows.bytes.extend_from_slice(&payload);
+                                rows.ends.push(rows.bytes.len());
+                            } else {
+                                payloads.push(payload);
+                            }
                             // For the identity-encoded path we don't move
                             // the row anywhere; clear() at the top of the
                             // next iteration reclaims the inner-String /
@@ -3000,7 +3035,12 @@ fn execute_load_data_fast_parallel_inner(
                     // until the blocking result send needlessly double-charged
                     // every worker at the pipeline high-water mark.
                     drop(raw_batch);
-                    let mut prepared = prepared.with_memory_charge(&db)?;
+                    let returned_id_bytes = if packed.is_some() {
+                        row_count * std::mem::size_of::<crate::storage::RowId>()
+                    } else {
+                        0
+                    };
+                    let mut prepared = prepared.with_memory_charge(&db, returned_id_bytes)?;
                     // The encoded fast path has no AUTO_INCREMENT mutation,
                     // partition routing, or binlog row-image work left for a
                     // coordinator. Insert its heap batch on this worker so
@@ -3009,7 +3049,14 @@ fn execute_load_data_fast_parallel_inner(
                     // append extent for every batch; the coordinator still
                     // consumes results by batch_idx, preserving deterministic
                     // index-key input order and statement accounting.
-                    if matches!(&prepared.rows, BatchRows::Encoded(_)) {
+                    if let Some(rows) = packed {
+                        let appender = shadow_heap_appender
+                            .as_ref()
+                            .expect("packed rows require a private heap");
+                        let ids = appender.append_slices(batch_idx, rows.slices())?;
+                        debug_assert_eq!(ids.len(), row_count);
+                        prepared.rows = BatchRows::Inserted(ids);
+                    } else if matches!(&prepared.rows, BatchRows::Encoded(_)) {
                         let BatchRows::Encoded(payloads) =
                             std::mem::replace(&mut prepared.rows, BatchRows::Inserted(Vec::new()))
                         else {
@@ -3481,9 +3528,14 @@ impl<'a> LoadDataPreparedWriter<'a> {
                     ));
                 }
             };
-            shadow.feed_prepared_batch(index_keys, &row_ids)?;
-            self.total_rows = self.total_rows.saturating_add(row_ids.len() as u64);
-            bump_load_data_rows(self.db, row_ids.len() as u64);
+            let count = row_ids.len() as u64;
+            shadow.feed_load_batch(
+                index_keys,
+                row_ids,
+                batch.memory_charge.take().expect("worker batch charge"),
+            )?;
+            self.total_rows = self.total_rows.saturating_add(count);
+            bump_load_data_rows(self.db, count);
             return Ok(());
         }
         let encoded = matches!(&batch.rows, BatchRows::Encoded(_) | BatchRows::Inserted(_));
@@ -3720,8 +3772,12 @@ fn reserve_load_data_batch_memory(
 }
 
 impl LoadDataPreparedBatch {
-    fn with_memory_charge(mut self, db: &Database) -> Result<Self, QueryError> {
-        let bytes = self.capacity_bytes();
+    fn with_memory_charge(
+        mut self,
+        db: &Database,
+        returned_id_bytes: usize,
+    ) -> Result<Self, QueryError> {
+        let bytes = self.capacity_bytes().saturating_add(returned_id_bytes);
         self.memory_charge = Some(reserve_load_data_batch_memory(db, bytes)?);
         Ok(self)
     }
@@ -3823,54 +3879,125 @@ impl LoadDataPreparedBatch {
     }
 }
 
+/// Worker-local payload arena. Private heap pages consume borrowed rows;
+/// their physical slot order is identical to a batch of individual buffers.
+struct PackedLoadRows {
+    charge: mem_budget::ControlledMemoryCharge,
+    prefix_bytes: usize,
+    bytes: Vec<u8>,
+    ends: Vec<usize>,
+}
+
+impl PackedLoadRows {
+    fn try_new(program: &CompiledLoadRowProgram, rows: usize, raw_bytes: usize) -> Option<Self> {
+        // The direct ASCII string opcodes never expand a field. Padded binary
+        // fields can, so keep their ordinary individually owned buffers.
+        if program
+            .coercion_plan
+            .iter()
+            .any(|op| matches!(op, CoercionOp::BinaryPad(_) | CoercionOp::VarBinaryLimit(_)))
+        {
+            return None;
+        }
+        let prefix_bytes = program.payload_encoder.prefix_bytes();
+        let capacity = raw_bytes.checked_add(rows.checked_mul(prefix_bytes)?)?;
+        let bytes = capacity.checked_add(rows.checked_mul(std::mem::size_of::<usize>())?)?;
+        let charge = mem_budget::ControlledMemoryCharge::try_new_optional(
+            mem_budget::ControlledMemoryCategory::StorageScratch,
+            bytes,
+        )?;
+        let mut data = Vec::new();
+        let mut ends = Vec::new();
+        data.try_reserve_exact(capacity).ok()?;
+        ends.try_reserve_exact(rows).ok()?;
+        Some(Self {
+            charge,
+            prefix_bytes,
+            bytes: data,
+            ends,
+        })
+    }
+
+    #[inline]
+    fn reserve_row(&mut self, size: usize) -> Result<(), QueryError> {
+        let free = self.bytes.capacity() - self.bytes.len();
+        if size > free {
+            // An oracle fallback can materialize defaults wider than its raw
+            // record. Charge growth before allocating more arena space.
+            let required = size - free;
+            let growth = self.bytes.capacity().max(required);
+            let growth = if self.charge.try_grow_optional(growth) {
+                growth
+            } else {
+                self.charge.try_grow(required)?;
+                required
+            };
+            self.bytes.try_reserve_exact(free + growth).map_err(|_| {
+                error(
+                    crate::error::catalog::ER_OUTOFMEMORY,
+                    "unable to grow LOAD row buffer",
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    fn slices(&self) -> impl ExactSizeIterator<Item = &[u8]> {
+        let mut start = 0;
+        self.ends.iter().map(move |&end| {
+            let row = &self.bytes[start..end];
+            start = end;
+            row
+        })
+    }
+}
+
 struct RawLoadDataBatch {
     data: Vec<u8>,
-    lines: Vec<(usize, usize)>,
+    line_ends: Vec<usize>,
+    terminator_bytes: usize,
     first_row: u64,
     memory_charge: Option<crate::engine::executor::mem_budget::ControlledMemoryCharge>,
 }
 
 impl RawLoadDataBatch {
-    fn with_capacity(rows: usize, data_bytes: usize) -> Self {
+    fn with_capacity(rows: usize, data_bytes: usize, terminator_bytes: usize) -> Self {
         Self {
             data: Vec::with_capacity(data_bytes),
-            lines: Vec::with_capacity(rows),
+            line_ends: Vec::with_capacity(rows),
+            terminator_bytes,
             first_row: 0,
             memory_charge: None,
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.lines.is_empty()
+        self.line_ends.is_empty()
     }
 
     fn len(&self) -> usize {
-        self.lines.len()
+        self.line_ends.len()
     }
 
     fn with_memory_charge(mut self, db: &Database) -> Result<Self, QueryError> {
         let bytes = std::mem::size_of::<Self>()
             .saturating_add(self.data.capacity())
             .saturating_add(
-                self.lines
+                self.line_ends
                     .capacity()
-                    .saturating_mul(std::mem::size_of::<(usize, usize)>()),
+                    .saturating_mul(std::mem::size_of::<usize>()),
             );
         self.memory_charge = Some(reserve_load_data_batch_memory(db, bytes)?);
         Ok(self)
     }
 
-    fn push_line(&mut self, line: &[u8]) {
-        let start = self.data.len();
-        self.data.extend_from_slice(line);
-        let end = self.data.len();
-        self.lines.push((start, end));
-    }
-
     fn lines(&self) -> impl Iterator<Item = &[u8]> {
-        self.lines
-            .iter()
-            .map(|&(start, end)| &self.data[start..end])
+        let mut start = 0;
+        self.line_ends.iter().map(move |&end| {
+            let line = &self.data[start..end];
+            start = end + self.terminator_bytes;
+            line
+        })
     }
 }
 
@@ -4433,16 +4560,30 @@ struct CompiledLoadRowProgram {
 /// Reuse every delimiter match in a SIMD block. The ordinary memchr iterator
 /// starts another search for each field, even when several delimiters share
 /// the same short block. Long fields still use memchr's wider search kernel.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    target_arch = "x86_64"
+))]
 struct LoadFieldDelimiters<'a> {
     bytes: &'a [u8],
     byte: u8,
     position: usize,
     block_start: usize,
-    matches: u32,
+    matches: u64,
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    target_arch = "x86_64"
+))]
 impl Iterator for LoadFieldDelimiters<'_> {
     type Item = usize;
 
@@ -4452,21 +4593,40 @@ impl Iterator for LoadFieldDelimiters<'_> {
             if self.matches != 0 {
                 let bit = self.matches.trailing_zeros();
                 self.matches &= self.matches - 1;
+                #[cfg(target_arch = "aarch64")]
+                let bit = bit / 4;
                 return Some(self.block_start + bit as usize);
             }
             self.block_start = self.position;
             if self.bytes.len() - self.position >= 16 {
+                #[cfg(target_arch = "x86_64")]
                 use std::arch::x86_64::{
                     _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_set1_epi8,
                 };
                 // SAFETY: SSE2 is mandatory on x86_64, and the full unaligned
                 // 16-byte read is inside this row's initialized byte slice.
-                self.matches = unsafe {
-                    _mm_movemask_epi8(_mm_cmpeq_epi8(
-                        _mm_loadu_si128(self.bytes.as_ptr().add(self.position).cast()),
-                        _mm_set1_epi8(self.byte as i8),
-                    )) as u32
-                };
+                #[cfg(target_arch = "x86_64")]
+                {
+                    self.matches = unsafe {
+                        _mm_movemask_epi8(_mm_cmpeq_epi8(
+                            _mm_loadu_si128(self.bytes.as_ptr().add(self.position).cast()),
+                            _mm_set1_epi8(self.byte as i8),
+                        )) as u64
+                    };
+                }
+                #[cfg(target_arch = "aarch64")]
+                {
+                    use std::arch::aarch64::*;
+                    // SAFETY: the full 16-byte block is in the input slice.
+                    // Narrow each pair of match bytes to two four-bit lanes.
+                    self.matches = unsafe {
+                        let block = vld1q_u8(self.bytes.as_ptr().add(self.position));
+                        let eq = vceqq_u8(block, vdupq_n_u8(self.byte));
+                        let mask = vshrn_n_u16::<4>(vreinterpretq_u16_u8(eq));
+                        u64::from_le(vget_lane_u64::<0>(vreinterpret_u64_u8(mask)))
+                            & 0x1111_1111_1111_1111
+                    };
+                }
                 self.position += 16;
                 if self.matches != 0 {
                     continue;
@@ -4493,7 +4653,14 @@ impl Iterator for LoadFieldDelimiters<'_> {
 }
 
 fn load_field_delimiters(byte: u8, bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
+        target_arch = "x86_64"
+    ))]
     {
         LoadFieldDelimiters {
             bytes,
@@ -4503,7 +4670,14 @@ fn load_field_delimiters(byte: u8, bytes: &[u8]) -> impl Iterator<Item = usize> 
             matches: 0,
         }
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
+        target_arch = "x86_64"
+    )))]
     {
         memchr::memchr_iter(byte, bytes)
     }
@@ -4677,6 +4851,7 @@ impl CompiledLoadRowProgram {
     /// referenced by a fixed-width B-tree plan.
     fn decode_encode(
         &self,
+        output: &mut Vec<u8>,
         line: &[u8],
         plain_ascii_batch: bool,
         txn_id: u64,
@@ -4684,11 +4859,11 @@ impl CompiledLoadRowProgram {
         escaped_field_scratch: &mut EscapedLoadFieldScratch,
         per_index_keys: &mut [LoadDataIndexKeyBatch],
         explicit_auto_increment_max: &mut u64,
-    ) -> Result<Option<Vec<u8>>, QueryError> {
+    ) -> Result<bool, QueryError> {
         if index_value_scratch.len() < self.num_fields {
             index_value_scratch.resize(self.num_fields, Value::Null);
         }
-        let mut payload = self.payload_encoder.begin_row(txn_id, line.len());
+        let mut payload = self.payload_encoder.begin_row(output, txn_id, line.len());
         let mut field_idx = 0usize;
         let mut truncation_warnings = 0usize;
         let mut empty_number_warnings = smallvec::SmallVec::<[&str; 4]>::new();
@@ -4729,8 +4904,8 @@ impl CompiledLoadRowProgram {
             // Keep SQL NULL on the established row parser/oracle path. The
             // direct program is selected only for fixed-width non-null index
             // keys, but non-indexed nullable columns can still contain \\N.
-            if self.escaped_by.is_some() && raw_field == b"\\N" {
-                return Ok(None);
+            if !plain_ascii_batch && self.escaped_by.is_some() && raw_field == b"\\N" {
+                return Ok(false);
             }
             let field = if has_escape {
                 escaped_field_scratch.unescape(raw_field)?
@@ -4757,7 +4932,7 @@ impl CompiledLoadRowProgram {
                         }
                         payload.push_i64(value)?;
                     } else {
-                        return Ok(None);
+                        return Ok(false);
                     }
                 }
                 CoercionOp::UnsignedInt { max, column } => {
@@ -4774,7 +4949,7 @@ impl CompiledLoadRowProgram {
                         }
                         payload.push_u64(value)?;
                     } else {
-                        return Ok(None);
+                        return Ok(false);
                     }
                 }
                 CoercionOp::Decimal {
@@ -4897,7 +5072,7 @@ impl CompiledLoadRowProgram {
                 CoercionOp::BinaryPad(len) | CoercionOp::VarBinaryLimit(len)
                     if field.len() > *len =>
                 {
-                    return Ok(None);
+                    return Ok(false);
                 }
                 _ => {
                     let value = coerce_field_borrowed(field, &self.coercion_plan[field_idx])?;
@@ -4912,7 +5087,7 @@ impl CompiledLoadRowProgram {
             };
         }
         if field_idx != self.num_fields {
-            return Ok(None);
+            return Ok(false);
         }
         if start < line.len() {
             warn_load_field_count(self.num_fields + 1, self.num_fields)?;
@@ -4938,14 +5113,14 @@ impl CompiledLoadRowProgram {
                 }
             }
         }
-        let payload = payload.finish()?;
+        payload.finish()?;
         for _ in 0..truncation_warnings {
             warn_load_decimal_scale();
         }
         for column in empty_number_warnings {
             warn_load_empty_number("decimal", column)?;
         }
-        Ok(Some(payload))
+        Ok(true)
     }
 }
 
@@ -5059,51 +5234,41 @@ fn parse_raw_chunk_fast(
     data_capacity_hint: &mut usize,
     format: FastLoadDataFormat,
 ) -> Result<(RawLoadDataBatch, bool), QueryError> {
-    let mut rows = RawLoadDataBatch::with_capacity(max_rows, *data_capacity_hint);
+    let mut rows = RawLoadDataBatch::with_capacity(
+        max_rows,
+        *data_capacity_hint,
+        1 + usize::from(format.crlf),
+    );
     let mut eof = false;
-    let mut spill = Vec::new();
-
+    let mut record_start = 0;
     while rows.len() < max_rows {
-        let available = reader.fill_buf().map_err(io_err)?;
-        if available.is_empty() {
-            if !spill.is_empty() {
-                rows.push_line(&spill);
-                spill.clear();
+        let buf = reader.fill_buf().map_err(io_err)?;
+        if buf.is_empty() {
+            if record_start < rows.data.len() {
+                rows.line_ends.push(rows.data.len());
             }
             eof = true;
             break;
         }
 
-        let mut consumed = 0;
-        let buf = available;
-
-        while consumed < buf.len() && rows.len() < max_rows {
-            let remaining = &buf[consumed..];
-            let nl_pos = memchr(b'\n', remaining);
-
-            match nl_pos {
-                Some(pos) => {
-                    if !format.ends_line(&spill, remaining, pos) {
-                        spill.extend_from_slice(&remaining[..=pos]);
-                        consumed += pos + 1;
-                        continue;
-                    }
-                    if spill.is_empty() {
-                        rows.push_line(format.terminated_line(&remaining[..pos]));
-                    } else {
-                        spill.extend_from_slice(&remaining[..pos]);
-                        rows.push_line(format.terminated_line(&spill));
-                        spill.clear();
-                    }
-                    consumed += pos + 1;
-                }
-                None => {
-                    spill.extend_from_slice(remaining);
-                    consumed = buf.len();
+        // Keep the source bytes contiguous. Only the line slices exclude
+        // terminators; copying once per reader buffer also carries partial
+        // records across buffers without a second spill allocation.
+        let base = rows.data.len();
+        let prefix = &rows.data[record_start..];
+        let mut consumed = buf.len();
+        for lf in memchr::memchr_iter(b'\n', buf) {
+            if format.ends_line(prefix, buf, lf) {
+                let end = base + lf;
+                rows.line_ends.push(end - usize::from(format.crlf));
+                record_start = end + 1;
+                if rows.len() == max_rows {
+                    consumed = lf + 1;
+                    break;
                 }
             }
         }
-
+        rows.data.extend_from_slice(&buf[..consumed]);
         reader.consume(consumed);
     }
 
@@ -7122,6 +7287,75 @@ mod tests {
             enclosed_by: Some(b'"'),
             escaped_by: Some(b'\\'),
             line_starting_by: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn raw_load_batches_preserve_records_across_reader_and_batch_boundaries() {
+        let (engine, _dir) = setup_engine();
+        for crlf in [false, true] {
+            for escaped_by in [None, Some(b'\\')] {
+                let format = FastLoadDataFormat {
+                    field_terminator: b'|',
+                    escaped_by,
+                    crlf,
+                };
+                let eol = if crlf {
+                    b"\r\n".as_slice()
+                } else {
+                    b"\n".as_slice()
+                };
+                let mut input = Vec::new();
+                let mut expected = Vec::new();
+                for prefix in [
+                    b"one".as_slice(),
+                    b"",
+                    b"even\\\\",
+                    b"odd\\",
+                    b"continued",
+                    b"",
+                ] {
+                    input.extend_from_slice(prefix);
+                    input.extend_from_slice(eol);
+                    if prefix == b"continued" && escaped_by.is_some() {
+                        let previous: &mut Vec<u8> = expected.last_mut().unwrap();
+                        previous.extend_from_slice(eol);
+                        previous.extend_from_slice(prefix);
+                    } else {
+                        expected.push(prefix.to_vec());
+                    }
+                }
+                input.extend_from_slice(b"last\r");
+                expected.push(b"last\r".to_vec());
+                for capacity in 1..=16 {
+                    for batch_rows in [1, 2, 3, 8] {
+                        let mut reader = BufReader::with_capacity(
+                            capacity,
+                            Box::new(std::io::Cursor::new(input.clone())) as Box<dyn Read>,
+                        );
+                        let mut actual = Vec::new();
+                        let mut hint = 0;
+                        loop {
+                            let (batch, eof) = parse_raw_chunk_fast(
+                                &engine.db,
+                                &mut reader,
+                                batch_rows,
+                                &mut hint,
+                                format,
+                            )
+                            .unwrap();
+                            actual.extend(batch.lines().map(<[u8]>::to_vec));
+                            if eof {
+                                break;
+                            }
+                        }
+                        assert_eq!(
+                            actual, expected,
+                            "{crlf}/{escaped_by:?}/{capacity}/{batch_rows}"
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -9453,6 +9687,58 @@ mod tests {
                 Value::String("tag8".into())
             ]]
         );
+    }
+
+    #[test]
+    fn ordered_private_load_handles_small_and_large_disordered_tails() {
+        let (engine, tmp) = setup_strict_load_engine();
+        let path = tmp.path().join("late-order.tsv");
+        for (duplicate, tail_len) in [(false, 1), (true, 1), (false, 4097), (true, 4097)] {
+            engine.execute("DROP TABLE IF EXISTS late_order").unwrap();
+            engine.execute("CREATE TABLE late_order (a BIGINT NOT NULL, b INT NOT NULL, payload INT, PRIMARY KEY (a,b))").unwrap();
+            let mut data = String::new();
+            for i in 1..=16384 {
+                data.push_str(&format!("{i}\t7\t{i}\n"));
+            }
+            data.push_str(if duplicate { "1\t7\t0\n" } else { "-1\t7\t0\n" });
+            for i in 2..=tail_len {
+                data.push_str(&format!("-{i}\t7\t0\n"));
+            }
+            std::fs::write(&path, data).unwrap();
+            let result = engine.execute(&format!(
+                "LOAD DATA /*+ PARALLEL(4) */ INFILE '{}' INTO TABLE late_order",
+                crate::util::file::sql_path(&path)
+            ));
+            if duplicate {
+                assert!(result.unwrap_err().is(crate::error::catalog::ER_DUP_ENTRY));
+            } else {
+                result.unwrap();
+            }
+            let QueryResponse::ResultSet(count) = engine
+                .execute("SELECT COUNT(*) FROM late_order")
+                .unwrap()
+                .materialize()
+                .unwrap()
+            else {
+                panic!("expected count")
+            };
+            assert_eq!(
+                count.rows[0][0],
+                Value::Int(if duplicate { 0 } else { 16384 + tail_len })
+            );
+            if !duplicate {
+                for key in [-tail_len, -1, 1, 2048, 8192, 16384] {
+                    let sql = format!(
+                        "SELECT payload FROM late_order FORCE INDEX(PRIMARY) WHERE a={key} AND b=7"
+                    );
+                    let rows = engine.execute(&sql).unwrap().materialize().unwrap();
+                    let QueryResponse::ResultSet(rows) = rows else {
+                        panic!("expected index result")
+                    };
+                    assert_eq!(rows.rows, vec![vec![Value::Int(key.max(0))]]);
+                }
+            }
+        }
     }
 
     #[test]

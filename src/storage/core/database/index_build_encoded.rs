@@ -1582,23 +1582,7 @@ fn create_rebuilt_from_encoded_sorted_with_degree(
                     )
                 });
             }
-            let source = validated_encoded_record_iter(sorted, program.clone(), index)?;
-            let stream = source.map(move |record| {
-                let record = record?;
-                let [FixedKeyOp::Signed(left_bytes), FixedKeyOp::Signed(right_bytes)] =
-                    program.fixed_ops.as_deref().unwrap()
-                else {
-                    unreachable!()
-                };
-                let left_width = 1 + usize::from(*left_bytes);
-                Ok((
-                    (
-                        decode_fixed_signed(&record.order_key[..left_width], *left_bytes),
-                        decode_fixed_signed(&record.order_key[left_width..], *right_bytes),
-                    ),
-                    record.row_id,
-                ))
-            });
+            let stream = spilled_pair_int_entries(sorted, &program, index)?;
             build_with_prefetched_fixed_entries(stream, prefetch, |stream| {
                 IndexFile::create_rebuilt_from_sorted_pair_int_stream_with_durability(
                     path,
@@ -1789,23 +1773,7 @@ fn bulk_load_prelogged_encoded_sorted(
                     file.bulk_load_prelogged_sorted_pair_int_stream(txn_id, last_lsn, stream)
                 });
             }
-            let source = validated_encoded_record_iter(sorted, program.clone(), index)?;
-            let stream = source.map(move |record| {
-                let record = record?;
-                let [FixedKeyOp::Signed(left), FixedKeyOp::Signed(right)] =
-                    program.fixed_ops.as_deref().unwrap()
-                else {
-                    unreachable!()
-                };
-                let left_width = 1 + usize::from(*left);
-                Ok((
-                    (
-                        decode_fixed_signed(&record.order_key[..left_width], *left),
-                        decode_fixed_signed(&record.order_key[left_width..], *right),
-                    ),
-                    record.row_id,
-                ))
-            });
+            let stream = spilled_pair_int_entries(sorted, &program, index)?;
             build_with_prefetched_fixed_entries(stream, prefetch, |stream| {
                 file.bulk_load_prelogged_sorted_pair_int_stream(txn_id, last_lsn, stream)
             })
@@ -2362,6 +2330,121 @@ impl EncodedRunReader {
     }
 }
 
+/// Decode a fixed run directly into the physical leaf builder's entry. The
+/// two signed fields are non-nullable in this lane, so numeric tuple order
+/// agrees with the encoded key and RowId order used for run consolidation.
+type PairIntRecord = ((i64, i64), RowId);
+
+impl EncodedRunReader {
+    fn next_pair_int(&mut self, left: u8, right: u8) -> Result<Option<PairIntRecord>, QueryError> {
+        use std::io::BufRead;
+        let split = usize::from(left) + 1;
+        let width = split + usize::from(right) + 1;
+        let stride = width + 7;
+        let decode = |bytes: &[u8]| {
+            if bytes[0] != 1 || bytes[split] != 1 || bytes[width + 6] != 0 {
+                return Err(io_err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "invalid non-null integer pair in index run",
+                )));
+            }
+            Ok(Some((
+                (
+                    decode_fixed_signed(&bytes[..split], left),
+                    decode_fixed_signed(&bytes[split..width], right),
+                ),
+                RowId {
+                    page_id: u32::from_be_bytes(bytes[width..width + 4].try_into().unwrap()),
+                    slot_id: u16::from_be_bytes(bytes[width + 4..width + 6].try_into().unwrap()),
+                },
+            )))
+        };
+        let available = self.reader.fill_buf().map_err(io_err)?;
+        if available.is_empty() {
+            Ok(None)
+        } else if available.len() >= stride {
+            let record = decode(&available[..stride])?;
+            self.reader.consume(stride);
+            Ok(record)
+        } else {
+            let mut bytes = [0; 2 * (1 + 8) + 7];
+            self.reader
+                .read_exact(&mut bytes[..stride])
+                .map_err(io_err)?;
+            decode(&bytes[..stride])
+        }
+    }
+}
+
+fn spilled_pair_int_entries(
+    sorted: EncodedSortedRecords,
+    program: &CompiledIndexKeyProgram,
+    index: &IndexSchema,
+) -> Result<impl Iterator<Item = Result<PairIntRecord, QueryError>> + Send, QueryError> {
+    let EncodedSortedRecords::Spilled {
+        tmp,
+        runs,
+        fixed128: None,
+        read_buffer_bytes,
+        ..
+    } = sorted
+    else {
+        unreachable!("only wide fixed runs reach the pair merge")
+    };
+    let [FixedKeyOp::Signed(left), FixedKeyOp::Signed(right)] =
+        program.fixed_ops.as_deref().unwrap()
+    else {
+        unreachable!()
+    };
+    let (left, right) = (*left, *right);
+    let runs = consolidate_sort_runs::<EncodedIndexRunCodec>(
+        &tmp.path,
+        runs,
+        index_merge_fan_in().min(MAX_ENCODED_MERGE_FAN_IN),
+        read_buffer_bytes,
+    )?;
+    let mut readers = Vec::with_capacity(runs.len());
+    let mut heads = Vec::with_capacity(runs.len());
+    for path in runs {
+        let mut reader = EncodedRunReader::open(&path, read_buffer_bytes)?;
+        if reader.fixed_key_width != usize::from(left) + usize::from(right) + 2 {
+            return Err(io_err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "integer pair index run width differs from schema",
+            )));
+        }
+        heads.push(reader.next_pair_int(left, right)?);
+        readers.push(reader);
+    }
+    let mut tournament = RunHeadTournament::new(heads);
+    let mut previous = None;
+    let unique = index.unique;
+    let name = program.diagnostic_name.clone();
+    Ok(std::iter::from_fn(move || {
+        let _keep_runs = &tmp;
+        loop {
+            let winner = tournament.winner()?;
+            let next = match readers[winner].next_pair_int(left, right) {
+                Ok(next) => next,
+                Err(err) => return Some(Err(err)),
+            };
+            let entry = tournament.replace(winner, next).expect("winner has a head");
+            if previous == Some(entry) {
+                continue;
+            }
+            let ((a, b), row_id) = entry;
+            if unique && previous.is_some_and(|(key, _)| key == (a, b)) {
+                return Some(Err(duplicate_entry_error_for_index(
+                    &name,
+                    &pair_int_index_entry(a, b, row_id).key,
+                )));
+            }
+            previous = Some(entry);
+            return Some(Ok(entry));
+        }
+    }))
+}
+
 struct EncodedIndexRunCodec;
 
 impl IndexSortRunCodec for EncodedIndexRunCodec {
@@ -2896,42 +2979,66 @@ impl EncodedIndexSorter {
             ));
         }
         let stride = key_width + 6;
-        for (key, row_id) in keys.chunks_exact(key_width).zip(row_ids.iter().copied()) {
+        let mut position = 0;
+        while position < row_ids.len() {
             if self.len() != 0 && self.next_record_exceeds_capacity(stride, 0) {
                 self.flush_run(data_dir)?;
             }
             self.ensure_next_record_fits_capacity(stride, 0)?;
-            match &mut self.storage {
+            // A whole prefix fits the existing reservation. Select the
+            // storage layout and check capacity once for that prefix.
+            let remaining = &row_ids[position..];
+            let count = match &mut self.storage {
                 EncodedSortStorage::Fixed128 {
                     key_width: expected,
-                    stride: expected_stride,
                     records,
-                } if *expected == key_width && *expected_stride == stride => {
-                    let mut encoded = [0u8; 16];
-                    encoded[..key_width].copy_from_slice(key);
-                    encoded[key_width..key_width + 4]
-                        .copy_from_slice(&row_id.page_id.to_be_bytes());
-                    encoded[key_width + 4..stride].copy_from_slice(&row_id.slot_id.to_be_bytes());
-                    records.push(u128::from_be_bytes(encoded));
+                    ..
+                } if *expected == key_width => {
+                    let count = remaining.len().min(records.capacity() - records.len());
+                    for (key, row_id) in keys[position * key_width..]
+                        .chunks_exact(key_width)
+                        .zip(&remaining[..count])
+                    {
+                        let mut encoded = [0u8; 16];
+                        encoded[..key_width].copy_from_slice(key);
+                        encoded[key_width..key_width + 4]
+                            .copy_from_slice(&row_id.page_id.to_be_bytes());
+                        encoded[key_width + 4..stride]
+                            .copy_from_slice(&row_id.slot_id.to_be_bytes());
+                        records.push(u128::from_be_bytes(encoded));
+                    }
+                    count
                 }
                 EncodedSortStorage::Fixed {
                     key_width: expected,
-                    stride: expected_stride,
                     bytes,
                     order,
-                } if *expected == key_width && *expected_stride == stride => {
-                    bytes.extend_from_slice(key);
-                    bytes.extend_from_slice(&row_id.page_id.to_be_bytes());
-                    bytes.extend_from_slice(&row_id.slot_id.to_be_bytes());
-                    order.push((bytes.len() / stride - 1) as u32);
+                    ..
+                } if *expected == key_width => {
+                    let first = bytes.len() / stride;
+                    let count = remaining
+                        .len()
+                        .min((bytes.capacity() - bytes.len()) / stride)
+                        .min(order.capacity() - order.len());
+                    for (key, row_id) in keys[position * key_width..]
+                        .chunks_exact(key_width)
+                        .zip(&remaining[..count])
+                    {
+                        bytes.extend_from_slice(key);
+                        bytes.extend_from_slice(&row_id.page_id.to_be_bytes());
+                        bytes.extend_from_slice(&row_id.slot_id.to_be_bytes());
+                    }
+                    order.extend((first..first + count).map(|ordinal| ordinal as u32));
+                    count
                 }
                 _ => {
                     return Err(error(
                         crate::error::catalog::ER_GET_ERRNO,
                         "fixed encoded LOAD key does not match sorter schema",
-                    ));
+                    ))
                 }
-            }
+            };
+            position += count;
         }
         Ok(())
     }
@@ -3255,21 +3362,17 @@ impl EncodedIndexSorter {
                     for ordinal in order {
                         let start = *ordinal as usize * *stride;
                         let record = &bytes[start..start + *stride];
-                        writer.append(
+                        // The arena already has the fixed run's big-endian
+                        // key and RowId. Only its trailing NULL flag is absent.
+                        let has_null = fixed_order_key_has_null(
                             &record[..*key_width],
-                            None,
-                            RowId {
-                                page_id: u32::from_be_bytes(
-                                    record[*key_width..*key_width + 4].try_into().unwrap(),
-                                ),
-                                slot_id: u16::from_be_bytes(
-                                    record[*key_width + 4..].try_into().unwrap(),
-                                ),
-                            },
-                            self.program.fixed_ops.as_ref().is_some_and(|ops| {
-                                fixed_order_key_has_null(&record[..*key_width], ops)
-                            }),
-                        )?;
+                            self.program.fixed_ops.as_deref().unwrap(),
+                        );
+                        writer
+                            .writer
+                            .write_all(record)
+                            .and_then(|_| writer.writer.write_all(&[u8::from(has_null)]))
+                            .map_err(io_err)?;
                     }
                 }
                 EncodedSortStorage::Variable { arena, records, .. } => {
@@ -8227,6 +8330,90 @@ mod encoded_index_program_tests {
             count += 1;
         }
         assert_eq!(count, 40_000);
+    }
+
+    #[test]
+    fn wide_pair_spill_checks_markers_and_truncation_across_refills() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pairs");
+        let mut key = vec![1];
+        key.extend_from_slice(&0u64.to_be_bytes());
+        key.push(1);
+        key.extend_from_slice(&u32::MAX.to_be_bytes());
+        let id = RowId::new(u32::MAX, u16::MAX);
+        let mut writer = EncodedRunWriter::create(&path, key.len()).unwrap();
+        writer.append(&key, None, id, false).unwrap();
+        writer.finish().unwrap();
+        let valid = fs::read(&path).unwrap();
+        for capacity in [1, 8, 17, 256] {
+            fs::write(&path, &valid).unwrap();
+            let mut reader = EncodedRunReader::open(&path, capacity).unwrap();
+            assert_eq!(
+                reader.next_pair_int(8, 4).unwrap(),
+                Some(((i64::MIN, i64::from(i32::MAX)), id))
+            );
+            assert_eq!(reader.next_pair_int(8, 4).unwrap(), None);
+            for bad in [12, 21, valid.len() - 1, valid.len()] {
+                let mut bytes = valid.clone();
+                if bad == valid.len() {
+                    bytes.pop();
+                } else {
+                    bytes[bad] = 9;
+                }
+                fs::write(&path, bytes).unwrap();
+                assert!(EncodedRunReader::open(&path, capacity)
+                    .unwrap()
+                    .next_pair_int(8, 4)
+                    .is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn wide_pair_spill_merges_interleaved_runs_and_checks_cross_run_duplicates() {
+        let root = tempfile::tempdir().unwrap();
+        let (program, _) = record_for(
+            vec![ParamTarget::Int; 2],
+            IndexKey::from(vec![KeyPart::Int(0); 2]),
+            RowId::new(0, 0),
+        );
+        let program = Arc::new(program);
+        for unique in [false, true] {
+            let mut sorter = EncodedIndexSorter::new(program.clone(), 1024 * 1024);
+            let mut expected = Vec::new();
+            for run in 0..3 {
+                for (key, id) in [
+                    ((i64::MIN + run, -1), run as u32),
+                    ((5, 2), 7),
+                    ((5, 2), 12 + run as u32),
+                    ((i64::MAX, -run), 8),
+                ] {
+                    let row = RowId::new(id, 1);
+                    let encoded = program
+                        .encode_key(&IndexKey::from(vec![
+                            KeyPart::Int(key.0),
+                            KeyPart::Int(key.1),
+                        ]))
+                        .unwrap();
+                    sorter.push(root.path(), encoded, row).unwrap();
+                    expected.push((key, row));
+                }
+                sorter.flush_run(root.path()).unwrap();
+            }
+            let mut index = dummy_index();
+            index.unique = unique;
+            let sorted = sorter.finish(root.path()).unwrap();
+            let actual = spilled_pair_int_entries(sorted, &program, &index)
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>();
+            if unique {
+                assert!(actual.unwrap_err().message().contains("Duplicate entry"));
+            } else {
+                expected.sort();
+                expected.dedup();
+                assert_eq!(actual.unwrap(), expected);
+            }
+        }
     }
 
     #[test]

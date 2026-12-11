@@ -3636,6 +3636,8 @@ struct BufferPoolShard {
     /// guard. Pattern matches the file_cache conversion in M-2 commit
     /// `2d8c7f5` — read path no longer serialises on a global mutex.
     frames: RwLock<BufferFrameMap>,
+    /// Changed under the map write lock on heap admission or single-page invalidation.
+    heap_scan_epoch: AtomicU64,
     clock: Mutex<BufferClock>,
     /// Append-only weak candidates for O(1)-amortized cold recycling.
     /// Stale entries are intentionally discarded lazily by the evictor.

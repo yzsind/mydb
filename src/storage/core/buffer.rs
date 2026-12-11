@@ -391,7 +391,12 @@ impl BufferPool {
 
     /// Q-1 - register a resident-page count change for `key`'s file kind.
     #[inline]
-    fn note_kind_added(&self, key: &PageKey) {
+    fn note_kind_added(&self, shard_idx: usize, key: &PageKey) {
+        if matches!(key.file.kind, BufferPageFileKind::Heap { .. }) {
+            self.shards[shard_idx]
+                .heap_scan_epoch
+                .fetch_add(1, Ordering::Release);
+        }
         self.kind_used_pages[key.file.kind.slot()].fetch_add(1, Ordering::Relaxed);
     }
 
@@ -2577,7 +2582,7 @@ impl BufferPool {
             }
             shard.insert(key.clone(), frame.clone());
             self.used_pages.fetch_add(1, Ordering::Relaxed);
-            self.note_kind_added(&key);
+            self.note_kind_added(shard_idx, &key);
             if intent.admits_cold() {
                 self.observe_new_scan_origin(shard_idx, &frame);
             }
@@ -3375,7 +3380,7 @@ impl BufferPool {
             }
             shard.insert(key.clone(), frame.clone());
             self.used_pages.fetch_add(1, Ordering::Relaxed);
-            self.note_kind_added(&key);
+            self.note_kind_added(shard_idx, &key);
             self.dirty_pages.fetch_add(1, Ordering::Relaxed);
             self.note_dirty(&key, dirty_lsn);
             if admission.admits_cold() {
@@ -3793,6 +3798,9 @@ impl BufferPool {
                     "buffer pool shard lock poisoned",
                 )
             })?;
+            if matches!(key.file.kind, BufferPageFileKind::Heap { .. }) {
+                shard.heap_scan_epoch.fetch_add(1, Ordering::Release);
+            }
             let removed = if let Some(frame) = frames.remove(key) {
                 frame.publish_io_state(FrameIoState::Discarded);
                 if frame.dirty.swap(false, Ordering::AcqRel) {
@@ -7722,6 +7730,53 @@ impl BufferPool {
         )
     }
 
+    /// A range absent from the pool can be read directly if no heap frame
+    /// entered its shards during the read. Checking absence alone misses a
+    /// concurrent dirty admission followed by writeback and eviction. The
+    /// caller holds the heap generation stable and only consumes the bytes
+    /// after this proof succeeds. No shard latch is held across file I/O.
+    fn try_read_cold_heap_range(
+        &self,
+        file: &Arc<BufferPageFileKey>,
+        start: u64,
+        count: usize,
+        read: impl FnOnce() -> std::io::Result<u64>,
+    ) -> Result<bool, QueryError> {
+        if let Some(message) = &file.owner_error {
+            return Err(error(crate::error::catalog::ER_GET_ERRNO, message.clone()));
+        }
+        let generation = self.file_generation_cell(file)?;
+        let before_generation = generation.load(Ordering::Acquire);
+        let epochs = self
+            .shards
+            .iter()
+            .map(|shard| shard.heap_scan_epoch.load(Ordering::Acquire))
+            .collect::<Vec<_>>();
+        for page_id in start..start + count as u64 {
+            if self
+                .lookup_frame_ref(PageKeyRef { file, page_id })?
+                .is_some()
+            {
+                return Ok(false);
+            }
+        }
+        // A newly extended dirty page can legitimately be past disk EOF.
+        // Demand pins remain authoritative for I/O errors and racing reads.
+        let Ok(calls) = read() else { return Ok(false) };
+        let pages = count as u64;
+        self.read_ios.fetch_add(pages, Ordering::Relaxed);
+        self.kind_read_ios[file.kind.slot()].fetch_add(pages, Ordering::Relaxed);
+        self.read_ios_scan.fetch_add(pages, Ordering::Relaxed);
+        self.batch_read_pages.fetch_add(pages, Ordering::Relaxed);
+        self.read_syscalls.fetch_add(calls, Ordering::Relaxed);
+        Ok(generation.load(Ordering::Acquire) == before_generation
+            && self
+                .shards
+                .iter()
+                .zip(epochs)
+                .all(|(shard, before)| shard.heap_scan_epoch.load(Ordering::Acquire) == before))
+    }
+
     /// Synchronous scan read-ahead uses the same Loading/Ready publication
     /// protocol as demand reads. It must not wait for capacity: the caller
     /// can still make progress by pinning one page at a time.
@@ -7868,7 +7923,7 @@ impl BufferPool {
             let key = &frame.key;
             frames.insert(key.clone(), frame.clone());
             self.used_pages.fetch_add(1, Ordering::Relaxed);
-            self.note_kind_added(key);
+            self.note_kind_added(shard_idx, key);
             self.observe_new_scan_origin(shard_idx, &frame);
             drop(frames);
             let pending = PendingFrameLoad {
@@ -8695,15 +8750,24 @@ fn advise_cached_file_headroom_with(
     }
 }
 
+fn read_exact_at_uninit(
+    file: &File,
+    buf: &mut [std::mem::MaybeUninit<u8>],
+    offset: u64,
+) -> std::io::Result<()> {
+    read_exact_at_uninit_counted(file, buf, offset).map(|_| ())
+}
+
 /// Fill scratch storage without first writing zeros that the read replaces.
 /// Success guarantees every byte is initialized; errors expose no byte slice.
 #[cfg(unix)]
-fn read_exact_at_uninit(
+fn read_exact_at_uninit_counted(
     file: &File,
     mut buf: &mut [std::mem::MaybeUninit<u8>],
     mut offset: u64,
-) -> std::io::Result<()> {
+) -> std::io::Result<u64> {
     use std::os::fd::AsRawFd;
+    let mut calls = 0;
     while !buf.is_empty() {
         let file_offset = libc::off_t::try_from(offset)
             .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
@@ -8727,36 +8791,37 @@ fn read_exact_at_uninit(
         if read == 0 {
             return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
+        calls += 1;
         offset = offset
             .checked_add(read as u64)
             .ok_or(std::io::ErrorKind::InvalidInput)?;
         buf = &mut buf[read as usize..];
     }
-    Ok(())
+    Ok(calls)
 }
 
 #[cfg(windows)]
-fn read_exact_at_uninit(
+fn read_exact_at_uninit_counted(
     file: &File,
     buf: &mut [std::mem::MaybeUninit<u8>],
     offset: u64,
-) -> std::io::Result<()> {
-    file.read_exact_at_uninit(buf, offset)
+) -> std::io::Result<u64> {
+    file.read_exact_at_uninit_counted(buf, offset)
 }
 
 #[cfg(not(any(unix, windows)))]
-fn read_exact_at_uninit(
+fn read_exact_at_uninit_counted(
     file: &File,
     buf: &mut [std::mem::MaybeUninit<u8>],
     offset: u64,
-) -> std::io::Result<()> {
+) -> std::io::Result<u64> {
     for byte in buf.iter_mut() {
         byte.write(0);
     }
     // SAFETY: every element was initialized above. Portable positioned I/O
     // retains its established implementation on non-Unix targets.
     let bytes = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast(), buf.len()) };
-    read_exact_at_counted(file, bytes, offset).map(|_| ())
+    read_exact_at_counted(file, bytes, offset)
 }
 
 #[cfg(test)]
@@ -9186,6 +9251,44 @@ fn cold_frames_in_io_order(mut frames: Vec<Arc<Frame>>, wanted: usize) -> Vec<Ar
 #[cfg(test)]
 mod oldest_dirty_tests {
     use super::*;
+
+    #[test]
+    fn cold_heap_scan_rechecks_admission_and_invalidation_after_io() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Arc::new(parking_lot::Mutex::new(
+            LogManager::open(dir.path()).unwrap(),
+        ));
+        let pool =
+            BufferPool::new_with_options(8, log, DurabilityMode::Relaxed, Duration::ZERO, 1, 0);
+        let path = dir.path().join("cold.heap");
+        std::fs::write(&path, vec![0; PAGE_SIZE * 3]).unwrap();
+        let file = Arc::new(BufferPool::heap_file_key(path, 1));
+        let key = PageKey {
+            file: file.clone(),
+            page_id: 1,
+        };
+        assert!(pool
+            .try_read_cold_heap_range(&file, 1, 2, || Ok(1))
+            .unwrap());
+        assert!(!pool
+            .try_read_cold_heap_range(&file, 1, 2, || {
+                pool.discard_page(&key).unwrap();
+                Ok(1)
+            })
+            .unwrap());
+        assert!(!pool
+            .try_read_cold_heap_range(&file, 1, 2, || {
+                drop(
+                    pool.pin_page_with_intent_ref(key.borrowed(), AccessIntent::Scan)
+                        .unwrap(),
+                );
+                Ok(1)
+            })
+            .unwrap());
+        assert!(!pool
+            .try_read_cold_heap_range(&file, 1, 2, || panic!("resident page"))
+            .unwrap());
+    }
 
     #[test]
     fn checkpoint_waits_for_in_progress_file_sync() {

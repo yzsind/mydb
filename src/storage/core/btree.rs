@@ -14262,6 +14262,33 @@ mod fixed_leaf_stream_encoding_tests {
     }
 }
 
+/// The page builder has chosen both delta widths. Select the inner writer
+/// once per page, so each row writes directly to its fixed-size record.
+fn write_pair_int_leaf_rows<T: PairIntLeafEntry, const LEFT: usize, const RIGHT: usize>(
+    entries: &[T],
+    min1: i64,
+    min2: i64,
+    output: &mut [u8],
+) -> Result<(), QueryError> {
+    let width = LEFT + RIGHT + ROW_ID_V7_ENCODED_LEN;
+    for (entry, row) in entries.iter().zip(output.chunks_exact_mut(width)) {
+        let ((a, b), id) = entry.unpack_pair_int();
+        let a = a.wrapping_sub(min1) as u64;
+        let b = b.wrapping_sub(min2) as u64;
+        if a >= 1u64 << (LEFT * 8) || b >= 1u64 << (RIGHT * 8) {
+            return Err(error(
+                crate::error::catalog::ER_GET_ERRNO,
+                "compact integer pair exceeds page delta width",
+            ));
+        }
+        row[..LEFT].copy_from_slice(&a.to_le_bytes()[..LEFT]);
+        row[LEFT..LEFT + RIGHT].copy_from_slice(&b.to_le_bytes()[..RIGHT]);
+        row[LEFT + RIGHT..width - 2].copy_from_slice(&id.page_id.to_le_bytes());
+        row[width - 2..].copy_from_slice(&id.slot_id.to_le_bytes());
+    }
+    Ok(())
+}
+
 fn encode_pair_int_leaf_page<T: PairIntLeafEntry>(
     entries: &[T],
     min1: i64,
@@ -14303,13 +14330,28 @@ fn encode_pair_int_leaf_page<T: PairIntLeafEntry>(
 
     let entry_width = if let Some((width1, width2)) = widths {
         encode_int2_prefix(min2, width1, width2, &mut buf, &mut offset)?;
-        for entry in entries.iter().copied() {
-            let ((value1, value2), row_id) = entry.unpack_pair_int();
-            write_int2_delta(&mut buf, &mut offset, (value1 - min1) as u32, width1)?;
-            write_int2_delta(&mut buf, &mut offset, (value2 - min2) as u32, width2)?;
-            encode_row_id_v7_into_page(row_id, &mut buf, &mut offset)?;
-        }
-        width1 as usize + width2 as usize + ROW_ID_V7_ENCODED_LEN
+        let entry_width = usize::from(width1) + usize::from(width2) + ROW_ID_V7_ENCODED_LEN;
+        let end = offset + entry_width * entries.len();
+        let output = buf.get_mut(offset..end).ok_or_else(|| {
+            error(
+                crate::error::catalog::ER_TOO_BIG_ROWSIZE,
+                "index page exceeds page size",
+            )
+        })?;
+        match (width1, width2) {
+            (1, 1) => write_pair_int_leaf_rows::<_, 1, 1>(entries, min1, min2, output),
+            (1, 2) => write_pair_int_leaf_rows::<_, 1, 2>(entries, min1, min2, output),
+            (1, 4) => write_pair_int_leaf_rows::<_, 1, 4>(entries, min1, min2, output),
+            (2, 1) => write_pair_int_leaf_rows::<_, 2, 1>(entries, min1, min2, output),
+            (2, 2) => write_pair_int_leaf_rows::<_, 2, 2>(entries, min1, min2, output),
+            (2, 4) => write_pair_int_leaf_rows::<_, 2, 4>(entries, min1, min2, output),
+            (4, 1) => write_pair_int_leaf_rows::<_, 4, 1>(entries, min1, min2, output),
+            (4, 2) => write_pair_int_leaf_rows::<_, 4, 2>(entries, min1, min2, output),
+            (4, 4) => write_pair_int_leaf_rows::<_, 4, 4>(entries, min1, min2, output),
+            _ => unreachable!("compact integer widths are chosen by int2_width_for_span"),
+        }?;
+        offset = end;
+        entry_width
     } else {
         for entry in entries.iter().copied() {
             let ((value1, value2), row_id) = entry.unpack_pair_int();
@@ -14328,18 +14370,15 @@ fn encode_pair_int_leaf_page<T: PairIntLeafEntry>(
         } else {
             0
         };
-    for idx in 0..entries.len() {
-        let slot = entries_start + idx * entry_width;
-        write_index_payload_u16(&mut buf, &mut offset, slot as u16)?;
-        write_index_payload_u16(&mut buf, &mut offset, entry_width as u16)?;
-    }
-    let payload_len = offset - INDEX_HEADER_BYTES;
-    if INDEX_HEADER_BYTES + payload_len > PAGE_SIZE {
-        return Err(error(
+    let end = offset + entries.len() * SLOT_OFFSET_BYTES;
+    let slots = buf.get_mut(offset..end).ok_or_else(|| {
+        error(
             crate::error::catalog::ER_TOO_BIG_ROWSIZE,
             "index page exceeds page size",
-        ));
-    }
+        )
+    })?;
+    write_fixed_leaf_slots(slots, entries_start, entry_width);
+    let payload_len = end - INDEX_HEADER_BYTES;
     write_u32(&mut buf, 0, INDEX_PAGE_MAGIC);
     write_u16(&mut buf, 4, INDEX_PAGE_VERSION);
     write_u16(&mut buf, 6, 0);
@@ -17400,6 +17439,40 @@ mod raw_leaf_mutation_tests {
         assert!(!index_entries_are_strictly_sorted(&duplicate));
         let descending = vec![make(KeyPart::Int(4), 2, 0), make(KeyPart::Int(-2), 1, 0)];
         assert!(!index_entries_are_strictly_sorted(&descending));
+    }
+
+    #[test]
+    fn pair_int_leaf_width_combinations_preserve_values_and_slots() {
+        for span1 in [255, 256, 65_536] {
+            for span2 in [1, 65_535, i64::from(u32::MAX)] {
+                let left = i64::MIN;
+                let right = i64::MAX - span2;
+                let entries = [
+                    ((left, right + span2), RowId::new(5, 2)),
+                    ((left + 1, right), RowId::new(1, 0)),
+                    ((left + span1, right + 1), RowId::new(u32::MAX, u16::MAX)),
+                ];
+                let page = encode_pair_int_leaf_page(
+                    &entries,
+                    left,
+                    left + span1,
+                    right,
+                    right + span2,
+                    Some(99),
+                )
+                .unwrap();
+                let IndexPage::Leaf(leaf) = decode_index_tree_page(&page).unwrap() else {
+                    panic!("expected leaf")
+                };
+                assert_eq!(leaf.key_layout, KEY_LAYOUT_COMPACT_INT2);
+                assert_eq!(leaf.next_leaf, Some(99));
+                let expected: Vec<_> = entries
+                    .into_iter()
+                    .map(|((a, b), id)| pair_int_index_entry(a, b, id))
+                    .collect();
+                assert_eq!(leaf.entries, expected);
+            }
+        }
     }
 
     #[test]

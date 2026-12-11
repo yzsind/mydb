@@ -1771,7 +1771,10 @@ impl HeapFile {
             return Ok(batch.row_ids);
         }
         let first_page_id = self.reserve_prepared_shadow_batch_direct(&mut batch)?;
-        self.write_reserved_shadow_batch_direct(batch, first_page_id)
+        let build_lsn = page_lsn(&batch.encoded_pages[..PAGE_SIZE]);
+        let rows = self.write_reserved_shadow_batch_direct(batch, first_page_id)?;
+        self.finish_shadow_allocation(build_lsn)?;
+        Ok(rows)
     }
 
     pub(crate) fn reserve_prepared_shadow_batch_direct(
@@ -1798,9 +1801,8 @@ impl HeapFile {
                 &self.path,
                 new_page_count * PAGE_SIZE as u64,
             )?;
-            self.file
-                .set_len(new_page_count * PAGE_SIZE as u64)
-                .map_err(io_err)?;
+            // The positioned page write extends this private file. Reserving
+            // the logical frontier must not serialize file growth on pwrite.
             self.page_count.store(new_page_count, Ordering::Release);
             first_page_id
         };
@@ -1832,18 +1834,6 @@ impl HeapFile {
         }
         self.write_shadow_pages(&batch.encoded_pages, first_page_id * PAGE_SIZE as u64)
             .map_err(io_err)?;
-        {
-            // Serialize allocation-frontier publication with reservations.
-            // The first page's LSN also proves this direct-built generation
-            // covers an older FileCreate during crash recovery.
-            let _extend_guard = self
-                .extend_mutex
-                .lock()
-                .map_err(|_| error(crate::error::catalog::ER_GET_ERRNO, "extend mutex poisoned"))?;
-            let mut meta = encode_heap_meta(&self.path, self.page_count_relaxed());
-            set_page_lsn_if_formatted(&mut meta, page_lsn(&batch.encoded_pages[..PAGE_SIZE]));
-            write_all_at(&self.file, &meta, 0).map_err(io_err)?;
-        }
         if self.durability() != DurabilityMode::Memory {
             // Overlap private-generation writeback with construction; the
             // mandatory sync_shadow_direct barrier still precedes publication.
@@ -1912,6 +1902,27 @@ impl HeapFile {
     ) -> Result<Vec<RowId>, QueryError> {
         let prepared = Self::prepare_shadow_payload_batch_direct(build_lsn, payloads)?;
         self.append_prepared_shadow_batch_direct(prepared)
+    }
+
+    /// Seal the allocation frontier after private appenders finish. Their
+    /// owner keeps this heap handle alive until every reserved write succeeds.
+    /// A failed or interrupted build never publishes the private generation.
+    fn finish_shadow_allocation(&self, build_lsn: u64) -> Result<(), QueryError> {
+        let pages = self.page_count_relaxed();
+        let length = self.file.metadata().map_err(io_err)?.len();
+        if length != pages * PAGE_SIZE as u64 {
+            return Err(error(
+                crate::error::catalog::ER_GET_ERRNO,
+                "private heap extent does not match its allocation frontier",
+            ));
+        }
+        let mut meta = encode_heap_meta(&self.path, pages);
+        set_page_lsn_if_formatted(&mut meta, build_lsn);
+        // Opening the private heap may have cached its initial allocation
+        // page. Retire that image and wait for any in-flight flush before
+        // installing the final frontier through the direct file handle.
+        self.buffer_pool.discard_page(&self.page_key(0))?;
+        write_all_at(&self.file, &meta, 0).map_err(io_err)
     }
 
     /// Persist a direct shadow build before its generation is made visible.
@@ -4827,6 +4838,31 @@ impl HeapFile {
                     usize::MAX
                 });
             let batch = &mut page_buf[..count.saturating_mul(PAGE_SIZE)];
+            if coherent
+                && self.buffer_pool.try_read_cold_heap_range(
+                    &self.file_key,
+                    batch_start,
+                    count,
+                    || {
+                        let offset = batch_start * PAGE_SIZE as u64;
+                        match &self.remote {
+                            Some(file) => file.read_at_uninit(batch, offset).map(|_| 0),
+                            None => read_exact_at_uninit_counted(&self.file, batch, offset),
+                        }
+                    },
+                )?
+            {
+                // SAFETY: the successful read initialized the complete range.
+                let bytes =
+                    unsafe { std::slice::from_raw_parts(batch.as_ptr().cast::<u8>(), batch.len()) };
+                for (position, page) in bytes.chunks_exact(PAGE_SIZE).enumerate() {
+                    if scan_page(batch_start + position as u64, page)? {
+                        return Ok(());
+                    }
+                }
+                batch_start += count as u64;
+                continue;
+            }
             if batch_admission
                 && self
                     .buffer_pool
