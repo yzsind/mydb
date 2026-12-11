@@ -1,27 +1,31 @@
-Generation mode: built-in image_gen
-Brand reference: assets/brand/candidates/d-woden-insight-wd.png
+Canonical artwork: assets/brand/posters/wodenbase-ai-htap-poster.png
+Source artwork: assets/brand/posters/wodenbase-ai-htap-poster-wide-v3.png
+The canonical poster reuses the existing wide-v3 artwork. Its original generation instructions follow.
 
-Use case: ads-marketing
-Asset type: premium Chinese product launch SUPER POSTER for the database wodenbase, one finished raster image, portrait 2:3 aspect ratio, target 2160x3240 or highest available portrait resolution.
-Primary request: Create an extraordinary, polished, visually arresting Chinese technology marketing poster, strong enterprise database credibility, launch-keynote art direction. This is a finished promotional poster, not a photographed poster mockup. Rich but organized information, excellent accurate simplified Chinese text, professional graphic design. Use the supplied image ONLY as brand logo reference: preserve the distinctive eye-shaped database cylinder containing WD and the lowercase wodenbase name. Do not reproduce its white square background.
-Visual style: midnight navy and deep cobalt background, luminous icy cyan and white typography, tiny restrained electric violet accents. A spectacular sculptural glass-and-metal database core floats on the upper right, formed from stacked elliptical discs with the eye/WD emblem subtly etched in it, luminous data paths and four elegant orbital streams for scalar, vector, full text and graph retrieval converging into the same core. Cinematic physically plausible light, premium technical material, precise architectural geometry, controlled glow. No humanoid robot, no stock circuit-board wall, no clichéd brain, no excessive particle clutter. The hero sculpture must not obscure text. Elegant Swiss editorial grid with spacious margins, typography hierarchy and impeccable alignment; NOT a web dashboard full of tiny rounded cards.
-Composition: top 8% brand masthead, upper 30% huge expressive headline on left and central 3D database on right, middle performance band with three enormous numeric claims separated by fine vertical lines, bottom 48% refined two-column capability grid with four numbered sections, then footer. Text is king: generous legible Chinese body, high contrast, no microscopic feature paragraphs. Integrate icons sparingly, create a strong visual reading order from brand to headline to metrics to features. Use modern bold geometric sans Latin and clear sophisticated Chinese sans. Entire typography should feel designed by a world-class tech brand.
+Generation mode: built-in image_gen edit
+Edit target: assets/brand/posters/wodenbase-ai-htap-poster-long-v2.png
 
-EXACT REQUIRED TEXT AND HIERARCHY (render all in simplified Chinese accurately, English spelling precisely; headings and numbers much larger than body):
+Use case: ads-marketing / precise-object-edit.
+Edit the attached wodenbase long poster into a MUCH WIDER and MORE AIRY final poster. The reference is 756x2079. The user explicitly requests doubling the width while keeping the long height: target canvas 1512x2080 pixels (approximately 8:11 portrait aspect ratio). Output MUST have the wider 8:11 proportions, NOT the narrow original 1:2.75 proportions. Recompose the design on this new wider canvas, never stretch the old pixels. This is a request for significantly more breathing space. Do not scale all elements up by 2x to fill the new width: keep typography moderate and allocate the new width to margins, whitespace, wider separation between text and illustration, and relaxed layout. Aim for 30–40% open negative space. Original is too cramped.
 
-Top masthead:
-[WD eye/database symbol from reference] wodenbase
-Small right label: AI · HTAP · MySQL
+Preserve the original premium deep navy / icy cyan / electric blue art direction, accurate WD eye-shaped database-cylinder brand logo and lowercase wodenbase, glowing glass database hero, three performance figures, four full-width stacked capability chapters in reading order, and GitHub footer. Preserve Chinese copy below and the previous copy corrections. Everything should have generous padding, clean left alignment, wide outer margins (approximately 110 pixels at 1512 width), very clear body text with 1.6 line height. Each capability chapter gets 3–4 separate spacious feature rows with icons. Text occupies left 65% of each chapter; a small luminous illustration on the far right occupies 20%, leaving a wide comfortable gutter. Do not let illustrations squeeze the copy. Use the available horizontal space: headline and diagram can be widely separated, metric columns have large gutters, body lines are comfortably wide, no colliding content.
 
-Main headline, very large, two lines:
+The visual balance should feel like a relaxed premium editorial product brochure in one single tall image. Do not use the extra width for new content or extra graphics. Illustration scale should be restrained. Do not add dense boxed cards. Large clean chapter headings, moderate body text, refined cyan hairlines, calmer glow, open breathing room. Keep clear section-to-section whitespace.
+
+Render EXACT TEXT in simplified Chinese, preserve all primary capabilities:
+
+Brand:
+wodenbase
+AI · HTAP · MySQL
+
+Hero:
 为 AI 而生
 让数据全速进化
-Subheading:
 面向 AI Agent 的高性能 HTAP 数据库
-Small supporting line:
 在线业务 + 轻量分析 + 多路混合检索
+Hero glass WD database orbital labels: 标量检索 / 向量检索 / 全文检索 / 图查询
 
-Performance band, three columns with very large numeric lettering:
+Metrics, widely spaced in three columns:
 100万+ QPS
 Sysbench 单机点查询
 
@@ -31,52 +35,48 @@ Zone Map 无索引查询最高加速
 23×
 TPC-H 衍生分析加速
 
-Directly under the metrics in small but readable restrained text:
+Small legible metrics note:
 历史 MyDB 测试快照 · 百万 QPS：16 核 / 1 亿行 / 300 客户端
-加速比对比 MySQL 8.0.46，依查询与环境而异；TPC 衍生测试未经官方审计
+加速比对比 MySQL 8.0，依查询与环境而异
 
-Four capability sections, elegant open editorial two-column grid, 01/02 on row one, 03/04 on row two. Each section has a short cyan headline, white primary text, pale blue secondary text, tiny line icon. Preserve line breaks sensibly:
-
-01  面向 AI 设计
-多路统一混合检索
+Chapter 01  面向 AI 设计
+[feature row] 多路统一混合检索
 标量过滤 · 向量检索 · 全文检索 · 图查询
 RRF 排名融合，让检索结果协同增益
-原生 MCP 与 REST SQL
+[feature row] 原生 MCP 与 REST SQL
 让 Agent 与应用直接连接业务数据
-SQL 内置 AI 函数
-连接本地 / 远程模型，支持内容生成
-与文本、图像 Embedding
+[feature row] SQL 内置 AI 函数
+连接本地 / 远程模型，支持内容生成与文本、图像 Embedding
 
-02  高性能 HTAP
-自动 Zone Map，减少无效扫描
+Chapter 02  高性能 HTAP
+[feature row] 自动 Zone Map，减少无效扫描
 无须为每种过滤条件手工创建索引
-OLTP 与轻量 OLAP 共用一份数据
+[feature row] OLTP 与轻量 OLAP 共用一份数据
 兼顾在线业务与实时分析
-基于查询成本的混合负载优先级调度
-统一内存管理
+[feature row] 基于查询成本的混合负载优先级调度
+[feature row] 统一内存管理
 统筹数据缓存、计划缓存、会话、排序与 Join
 
-03  安全与可运维
-行级权限控制，支持多租户数据隔离
-TLS 加密，支持混合后量子密钥交换
-在线备份 · 时间点恢复 · 表回收站
+Chapter 03  安全与可运维
+[feature row] 行级权限控制，支持多租户数据隔离
+[feature row] TLS 加密，支持混合后量子密钥交换
+[feature row] 在线备份 · 时间点恢复 · 表回收站
 保留窗口内的历史数据查询
-原生 Online DDL，支持进度查看与取消
+[feature row] 原生 Online DDL，支持进度查看与取消
 查询 / 会话 / 锁 / 内存诊断
 
-04  兼容与易用
-兼容 MySQL 协议与常用生态
+Chapter 04  兼容与易用
+[feature row] 兼容 MySQL 协议与常用生态
 客户端 · JDBC · ROW/FULL binlog 对接
-TIMESTAMP 范围突破 2038 年
+[feature row] TIMESTAMP 范围突破 2038 年
 序列 · 原生向量 · 抽样查询
-轻量单文件启动 · Docker 部署
+[feature row] 轻量单文件启动 · Docker 部署
 Linux · Windows · macOS
 x86-64 · ARM64
 
-Footer, clear call to action and source:
+Footer:
 让业务与 AI，共享一个数据引擎。
 github.com/yzsind/wodenbase
-Small footer status:
-Public Preview · 当前能力与支持范围以项目文档为准
+当前能力与支持范围以项目文档为准
 
-Constraints: spell wodenbase exactly in lowercase. Do not introduce any extra benchmark, percentage, award, QR code, certification or claim of complete MySQL compatibility. Omit the unsupported broad '+50%' claim. Do not claim production readiness. Exactly one coherent high-impact poster with excellent Chinese character rendering, enough whitespace, sharp text, cinematic upper hero, readable lower capability grid. No watermark, no UI chrome, no frames, no mockup setting. Make this feel like a stunning flagship database launch poster that a developer would save and share.
+Important: bracketed "[feature row]" and "Chapter" are layout instructions, DO NOT render them. Correct MySQL comparison version is exactly "MySQL 8.0". No "Public Preview", no audit disclaimer, no "8.0.46". Do not invent new claims. No watermark, mockup, extra page, repeated chapter, clipped text. Most important change is doubling the canvas width, keep the long height, redistribute design into wide airy space. Target 1512x2080 or highest-resolution equivalent with 8:11 aspect ratio.

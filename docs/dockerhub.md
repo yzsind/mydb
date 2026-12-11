@@ -1,10 +1,5 @@
 # wodenbase
 
-The existing Docker Hub coordinate `ninedata/mydb` is retained. The examples
-build this checkout as `wodenbase:local` to use the wodenbase namespace below.
-Historical images retain their original names, configuration and physical formats;
-see the [namespace and migration guide](https://github.com/yzsind/wodenbase/blob/main/docs/wodenbase-renaming.md).
-
 **A high-performance MySQL-compatible database for HTAP and AI agents.**
 
 Mixed transactional and analytical workloads, with native AI retrieval.
@@ -58,8 +53,8 @@ predicates, or persistent schema expressions.
 
 ## Performance overview
 
-Selected historical MyDB 1.0.5 vs. MySQL 8.0.46 results measured on
-December 1, 2026. These measurements have not been rerun under the wodenbase name:
+Selected MyDB 1.0.5 vs. MySQL 8.0.46 results measured on December 1, 2026,
+before the wodenbase rename:
 
 | Workload | MyDB 1.0.5 | MySQL 8.0.46 | Advantage |
 | --- | ---: | ---: | ---: |
@@ -73,8 +68,7 @@ These measurements used the same 16-vCPU host, 10 GiB database memory limits,
 and durable commits. TPC-DS totals cover only matching MyDB/MySQL query files.
 TPC-derived results are unaudited and are not official TPC benchmark results.
 See the [detailed comparison](https://github.com/yzsind/wodenbase/blob/main/docs/performance-comparison.md)
-for build identities, methodology, result differences, and limitations; these
-historical measurements do not benchmark the current Docker image.
+for build identities, methodology, result differences, and measurement scope.
 
 An independent single-engine sysbench measurement on November 16, 2026 reached
 **1,327,407 queries/s** point select (P95 0.55 ms) with 100M rows and 300 clients
@@ -93,10 +87,16 @@ MyDB query-candidate memoization was disabled. Recall@100 was
 Both engines used the same 16-vCPU host, cosine Top-100, `m=16`,
 `ef_construction=64`, effective `ef_search=200`, FLOAT32 storage, and durable
 commits. The report provides build times, latency, and measurement details.
-It identifies the tested development build and does not benchmark the current
-Docker image.
+All figures in this section describe their identified builds; the current
+Docker image requires its own workload evaluation.
 
 ## Quick start
+
+Build this checkout as `wodenbase:local` for the commands below. Images at the
+existing Docker Hub coordinate `ninedata/mydb` use their original MyDB
+configuration and physical formats; follow the
+[namespace and migration guide](https://github.com/yzsind/wodenbase/blob/main/docs/wodenbase-renaming.md)
+when upgrading.
 
 From the repository root, build the local image and start the database:
 

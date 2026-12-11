@@ -103,7 +103,7 @@ a conservative proof that the query implies the predicate; hints cannot bypass i
 
 - JSON uses an internal binary JSONB, providing JSON paths, modification/query functions, JSON_VALUE, JSON_TABLE, schema validation, aggregation, and row-binlog binary JSON.
 - [Prime functions](prime-functions.md) provide three wodenbase extensions: `IS_PRIME`, `PRIME`, and `PRIME_FACTORS`, with arbitrary-precision integer inputs, explicit probable-prime results, generation modes, and interruptible factorization including native SIQS and GNFS.
-- GIS uses `SRID + WKB`, supporting Geometry subtypes, column-level SRIDs, construction/access/measurement/MBR and exact predicates, GeoJSON/Geohash, spatial indexes, and `ST_COLLECT`. Some geographic computations, projection transforms, and polygon set operations still fail with explicit errors, so this is not complete GIS compatibility.
+- GIS uses `SRID + WKB`, supporting Geometry subtypes, column-level SRIDs, construction/access/measurement/MBR and exact predicates, GeoJSON/Geohash, spatial indexes, and `ST_COLLECT`. Projection transforms support EPSG:4326 to/from EPSG:3857 and identity transforms. Geographic `ST_AREA`/`ST_LENGTH`/`ST_DISTANCE`, buffering, and polygon set operations are outside the supported scope and return explicit errors; see the [spatial function reference](function/spatial/README.md).
 - `VECTOR(n, datatype)` supports FLOAT32, FLOAT16, BFLOAT16, INT8, and BINARY. Numeric vectors support L2/COSINE/DOT; BINARY supports HAMMING/JACCARD with `quantization=none`. Numeric index quantization is explicit and defaults to `none`; PQ indexes without enough training rows execute exact scans. See [vector datatypes and indexes](vector-indexes.md).
 - Vector supports exact brute-force KNN plus HNSW/IVF ANN. The planner recognizes `ORDER BY distance LIMIT k` and supports prepared parameters, partitioning, transaction deltas, visible native heap re-ranking, and the `NO_VECTOR_INDEX` differential oracle. `EXPLAIN` reports quantization and the effective re-ranking pool; `information_schema.WB_VECTOR_INDEXES` exposes configuration, training state, and runtime counters.
 - [Hybrid search](hybrid-search.md) supports SQL RRF and weighted RRF for two to eight independently ordered inputs, with typed composite identities, relational output, prepared parameters, and per-branch score explanations. The guide includes Python examples for retrieval, reranking, and evidence lookup.
@@ -128,7 +128,7 @@ a conservative proof that the query implies the predicate; hints cannot bypass i
 - SERIALIZABLE uses table-level shared locks to provide range no-insert semantics; RR intentionally uses MVCC snapshots and heap-row/unique-key locks instead of InnoDB gap/next-key locks to avoid range-lock contention, insert blocking, and the associated deadlock patterns. See [MVCC and locking](mvcc-and-locking.md#snapshot-lifecycle-and-isolation-levels) for the design and semantic boundaries.
 - XA supports START/END/PREPARE/COMMIT/ROLLBACK/RECOVER with crash recovery; JOIN/RESUME/SUSPEND are not supported.
 - Persistent user base tables support `FOR SYSTEM_TIME AS OF <expr>`. Each table reference can bind an independent point in time; JOIN, subquery, CTE, UNION, view definitions, and prepared parameters all work. The commit timeline is recovered from WAL and `commit-ledger.v1`, and old B-tree keys can be accelerated by `history-index.v1`; historical index-only paths and current-state Zone Map/HNSW/IVF/FULLTEXT/SPATIAL paths are never misused for historical results. The history window is controlled by `wb_undo_retention_ms`, default `0`; targets crossing a structural epoch are rejected explicitly. See [time travel](time-travel.md) and the [current format registry](storage-format-versions.md).
-- Heap, B-tree, LOB overflow, vector page, and temporary files each have their own file format; development builds keep no backward-compatibility paths for old formats.
+- Heap, B-tree, LOB overflow, vector page, and temporary files use versioned formats. Builds validate supported versions explicitly; moving data from an incompatible version requires logical migration into a fresh data directory.
 - Cost-based workload priority assigns HIGH/NORMAL/LOW execution classes from plan cost, with weighted dispatch, bounded analytical admission, and shared class identity across parallel operators and cursor FETCH. Short HIGH statements retain fast execution paths; unused opportunities are shared. Transaction progress remains protected. This is non-preemptive scheduling with shared memory and I/O, not physical resource isolation. See [resource configuration](configuration-resources.md#cost-based-workload-priority).
 - `WB_MEMORY_TARGET` is an advisory working-set target for caches and spill watermarks. Ordinary governed SQL admission has a separate hard boundary of 80% of effective OS/cgroup memory, with the next 10% reserved for rollback/compensation. Long-lived or bulk allocations such as buffer raw pages, storage scratch, undo, SQL caches, and the executor go through unified reservations billed by allocation capacity; optional caches can be skipped or evicted, spillable operators spill at their watermarks, and unreclaimable admission failures return 1037/HY001.
 
@@ -143,7 +143,7 @@ Memory diagnostics entry points are `SHOW WB MEMORY`, `SHOW WB MEMORY SESSIONS`,
 - Account management covers CREATE/ALTER/DROP/RENAME USER, password rotation and history, failed-login policies, `max_user_connections`, and the validate_password component.
 - The privilege model covers static/dynamic privileges, roles and role closures, default/mandatory roles, column-level grants, DEFINER/INVOKER security contexts, and INFORMATION_SCHEMA row-level filtering.
 - `SET GLOBAL|SESSION|PERSIST|PERSIST_ONLY`, `RESET PERSIST`, and `mysqld-auto.cnf` are wired up; session bits relevant to semantics or plans are folded into the corresponding cache keys.
-- information_schema, performance_schema, mysql, and sys provide the table surfaces that clients and ORMs commonly use. Tables with a producer return real data; PS/system tables registered only for compatibility but without a producer return empty sets rather than fabricated metrics.
+- information_schema, performance_schema, mysql, and sys provide the table surfaces that clients and ORMs commonly use. Tables with runtime data sources return measured data; compatibility tables for unavailable subsystems return empty sets. See [Performance Schema](performance-schema.md) for data sources and field coverage.
 - General/slow/error logs, FILE/TABLE output, SHOW/KILL, SHUTDOWN, RESTART, COM_SHUTDOWN, and a graceful shutdown flow shared with SIGINT/SIGTERM are supported.
 - The MySQL X Protocol, the Document Store API, and the X DevAPI path of MySQL Shell are not supported.
 
@@ -165,7 +165,7 @@ wodenbase provides native WAL physical replication independent of MySQL binlog, 
 
 wodenbase provides online physical backup independent of the replication topology: full physical baselines with incremental recovery through archived WAL, complete index files, optional AES-256-GCM, asynchronous SQL jobs, continuous durable WAL archiving, plus `wodenbase-backup` verification, single-file import/export, fast restore, and point-in-time recovery by LSN/HLC. S3-compatible and Alibaba Cloud OSS repositories support full backup, continuous or manual WAL archive, verification, restore, and direct read-only queries of a sealed full backup with on-demand data reads. See [`backup-and-recovery.md`](backup-and-recovery.md) for operations and limitations.
 
-## 8. Build, Runtime, and Maturity
+## 8. Build and Deployment Planning
 
 The default features are `tls`, `fast-alloc`, and `zstd-compression`: `fast-alloc` uses the mimalloc global memory allocator, and `zstd-compression` enables zstd protocol compression. The MySQL replica receiver and its client dependencies are included in every build; `tools` adds tool binaries and must be enabled explicitly. To disable `fast-alloc` while keeping TLS and zstd protocol compression, use `--no-default-features --features tls,zstd-compression`.
 
@@ -175,15 +175,15 @@ cargo build --features tools
 cargo build --release
 ```
 
-Current product boundaries:
+Deployment planning:
 
-- The single-node SQL/storage kernel and both replication paths are evolving rapidly, with no production-grade compatibility or operational commitments yet.
-- The compatibility goal with MySQL is the classic protocol, common SQL, and tooling — not replicating the InnoDB physical format, lock implementation, plugin ABI, or the entire operational ecosystem.
-- A syntax being accepted does not necessarily mean identical physical semantics; metadata compatibility items must produce warnings.
-- Unsupported syntax, protocols, replication formats, or function shapes must return clear errors rather than succeed silently.
-- Data format version changes require a new data directory or a rebuild; see the README and [`mysql80-compatibility.md`](mysql80-compatibility.md) for specific versions.
+- The current release focuses on feature validation, application compatibility testing, and workload evaluation. Validate representative transactions, recovery procedures, and operational requirements in a controlled environment before deployment.
+- MySQL compatibility covers the classic protocol, common SQL, and tooling. Native storage and locking use wodenbase's own implementation; the [compatibility reference](mysql80-compatibility.md) documents differences from InnoDB and supported ecosystem components.
+- Metadata compatibility options retain their documented declarations and emit warnings where required; use the owning reference to check their physical effects.
+- Unsupported syntax, protocols, replication formats, and function shapes return explicit errors.
+- For upgrades involving a format change, follow [changing versions](changing-versions.md) to transfer data into a compatible directory.
 
-The current incompatible format versions are listed in [`storage-format-versions.md`](storage-format-versions.md). Version mismatches are never migrated silently.
+The [format registry](storage-format-versions.md) lists current supported versions. Incompatible physical formats are rejected explicitly.
 
 B-tree DESC declarations currently retain metadata and emit a warning. Physical
 keys use ascending encoding; reverse scans or an explicit sort preserve query

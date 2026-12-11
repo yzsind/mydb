@@ -8,7 +8,7 @@
 
 支持事务与分析混合负载，内置 AI 检索能力。
 
-[English](README.md) · [简体中文](readme_cn.md)
+[官网](https://wodenbase.com) · [English](README.md) · [简体中文](readme_cn.md)
 
 <p>
   <a href="https://discord.gg/9GQBxkDRr" target="_blank" rel="noopener noreferrer"><img src="assets/community/discord.svg" alt="加入 wodenbase Discord 社区" width="224" height="40"></a>
@@ -30,12 +30,7 @@ wodenbase 是使用 Rust 构建的通用数据库，面向 **HTAP（混合事务
 自动 Zone Maps、在线模式变更和可直接查询的备份，减少了访问调优、数据结构演进以及历史数据检查所需的工作。
 
 当前源码构建的 wodenbase 版本为 1.0.9，详见 [1.0.9 发布说明](docs/release-notes-1.0.9.md)。
-使用更名前的配置或数据前，请阅读[当前源码变更](docs/current-source.md)及[更名迁移清单](docs/wodenbase-renaming.md#migration-checklist)。[历史 1.0.8 发布说明](docs/release-notes-1.0.8.md)描述的是更名前的版本。
-
-当前检出的产品文档以源码为准，包含 1.0.4 之后的功能与存储格式变更。
-参见[当前源码变更](docs/current-source.md)；运行发布包时，请使用对应 Git 标签的文档。
-部分索引、自动扫描裁剪与历史读取分别见[部分索引](docs/partial-indexes.md)、
-[Zone Maps](docs/zone-maps.md)和[时间旅行](docs/time-travel.md)。
+从更名前的版本升级时，请参照[迁移清单](docs/wodenbase-renaming.md#migration-checklist)和[当前源码变更](docs/current-source.md)。运行发布包时，请使用对应 Git 标签的文档。
 
 | 核心优势 | 带来的能力 |
 | --- | --- |
@@ -47,9 +42,8 @@ wodenbase 是使用 Rust 构建的通用数据库，面向 **HTAP（混合事务
 各能力的支持范围见对应参考文档。
 
 ## 性能评测
-以下产品标识统一使用 wodenbase；性能数据及 CI 记录来自更名前的历史构建，未针对 1.0.9 重新测量。
 
-
+以下结果对更名前的构建统一使用 wodenbase 产品名称，各报告保留实际测试的 MyDB 构建版本、日期、负载、环境和测量范围。
 
 **16 核 CPU 上超过 100 万 QPS**——2026 年 11 月 16 日 sysbench 测试：
 
@@ -126,13 +120,14 @@ wodenbase 1.0.3 与 MySQL 8.0.46 的查询结果如下：
 这些测试使用本地进程，并注入网络或 I/O 故障。测试范围和复现方法见
 [Jepsen](tests/jepsen/README.md) 和[模糊测试](tests/fuzz/README.md)指南。
 
-这些数量是某一时点的快照，不代表行覆盖率或分支覆盖率。函数用例已包含在回归套件中；模糊测试执行次数不等于独立测试用例数。
-这次短时模糊测试未包含 `sql_execution_differential`，该目标在
-[11 月 17 日前身仓库的另一次定时运行](https://github.com/yzsind/mydb-archive/actions/runs/43998686452)中失败。
+这些数量对应上述运行记录：函数用例已包含在回归套件中，模糊测试按输入执行次数统计。
+覆盖范围、未纳入的差分测试目标及其独立运行记录，见[测试范围与历史 CI 记录](tests/fuzz/README.md#published-ci-snapshot)。
 
 ## 快速开始
 
 下载 [wodenbase 1.0.9](https://github.com/yzsind/wodenbase/releases/tag/v1.0.9)。每个发布包包含 `wodenbase`、`wodenbase-cli`、`wodenbase-backup` 和许可材料；Linux 发布包还包含 systemd 安装脚本。请使用 `SHA256SUMS` 校验下载文件。
+
+如需自行构建，请按照[从源码构建并连接](#从源码构建并连接)操作，或使用 `scripts/package_release.py` 生成本机发布包。
 
 | 平台或文件 | GitHub | 中国加速下载 |
 | --- | --- | --- |
@@ -328,8 +323,7 @@ wodenbase 的堆表将行存储与索引分离，因此添加主键无需将堆�
 
 结合 JSONB、全文检索和结构化查询，这些能力可用于语义搜索、知识检索和智能体记忆。
 可先阅读[向量数据与相似性搜索指南](docs/vector-search.md)，
-再通过[向量类型与索引](docs/vector-indexes.md)了解选项、训练、限制和恢复，以及[向量函数参考](docs/function/vector/README.md)。
-当前实现为 HNSW / IVF；索引驻留磁盘并不意味着实现了完整的 DiskANN。
+再通过[向量类型与索引](docs/vector-indexes.md)了解 HNSW/IVF 存储选项、训练、限制和恢复，以及[向量函数参考](docs/function/vector/README.md)。
 
 ### 混合检索：关键词相关性与语义相似性
 
