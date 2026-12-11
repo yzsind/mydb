@@ -35,7 +35,7 @@ Zone Maps, online schema changes, and directly queryable backups reduce the
 work needed to tune access, evolve data structures, and inspect earlier data.
 
 This source checkout builds wodenbase 1.0.9. See the [1.0.9 release notes](docs/release-notes-1.0.9.md).
-For upgrades from MyDB, follow the [migration checklist](docs/wodenbase-renaming.md#migration-checklist) and [current source changes](docs/current-source.md).
+For upgrades from pre-rename releases, follow the [migration checklist](docs/wodenbase-renaming.md#migration-checklist) and [current source changes](docs/current-source.md).
 
 | Core advantage | What it gives you |
 | --- | --- |
@@ -49,16 +49,17 @@ each capability's supported scope.
 
 ## Performance evaluation
 
-Published results below identify the tested MyDB builds from before the wodenbase
-rename. Each report records the build, workload, environment, and measurement scope.
+The results below use wodenbase as the product label for pre-rename builds.
+Each linked report identifies the original MyDB build, test date, workload,
+environment, and measurement scope.
 
 **Over 1 million QPS on 16 CPU cores** — sysbench, November 16, 2026:
 
-| Workload | MyDB QPS | P95 latency |
+| Workload | wodenbase QPS | P95 latency |
 | --- | ---: | ---: |
 | `oltp_point_select` | **1,327,407.37** | **0.55 ms** |
 
-The November 16, 2026 MyDB snapshot ran on a 16-core CPU VM, with 100M rows
+The November 16, 2026 wodenbase snapshot ran on a 16-core CPU VM, with 100M rows
 across 10 tables, 300 client threads on a separate host over the private network, and one
 300-second run using sysbench's `special` access distribution. No errors or
 reconnects were recorded. See the [full benchmark report](docs/sysbench-100m-300clients-2026-11-16.md)
@@ -74,15 +75,15 @@ filtering pattern. Serial, parallel, and vectorized scans retain final
 predicate checks; missing or untrusted summaries fall back to a regular scan.
 
 On **15 million TPC-H SF=10 orders**, with no user-created indexes in either
-database, MyDB 1.0.3 and MySQL 8.0.46 produced these lookup results:
+database, wodenbase 1.0.3 and MySQL 8.0.46 produced these lookup results:
 
-| Lookup | MyDB median (ms) | MySQL median (ms) | Speedup |
+| Lookup | wodenbase median (ms) | MySQL median (ms) | Speedup |
 | --- | ---: | ---: | ---: |
 | Order ID (ordered column) | **1.206** | 7,577.824 | **6,281.8x** |
 | Customer ID (scattered column) | **32.466** | 7,678.232 | **236.5x** |
 
 Single-threaded, warm-cache medians cover five random values with three
-executions per value; speedup is MySQL time / MyDB time. See the
+executions per value; speedup is MySQL time / wodenbase time. See the
 [no-index lookup benchmark](docs/zone-map-no-index-benchmark.md) for the schema,
 SQL, scanned pages, disk space, and full test conditions.
 
@@ -90,9 +91,9 @@ The benefit depends on data layout and selectivity. See the
 [feature overview](docs/feature-overview.md) for the mechanism and fallbacks.
 
 
-**MyDB 1.0.5 vs. MySQL 8.0.46 · December 1, 2026**
+**wodenbase 1.0.5 vs. MySQL 8.0.46 · December 1, 2026**
 
-| Workload | MyDB | MySQL | Throughput ratio or speedup |
+| Workload | wodenbase | MySQL | Throughput ratio or speedup |
 | --- | --- | --- | --- |
 | Point queries · 100M rows, 20 clients | 362,229 queries/s | 209,711 queries/s | **1.73x throughput** |
 | Read-only transactions · 100M rows, 20 clients | 15,422 transactions/s | 7,951 transactions/s | **1.94x throughput** |
@@ -108,9 +109,9 @@ results, per-query timings, and test conditions, see the
 [detailed comparison](docs/performance-comparison.md).
 
 **Cohere 1M HNSW**, November 24, 2026: 768-dimensional FLOAT32 cosine Top-100,
-with MyDB query-candidate memoization disabled.
+with wodenbase query-candidate memoization disabled.
 
-| Database memory limit | MyDB, 16 clients | PostgreSQL 18.6 + pgvector 0.8.7 | MyDB throughput |
+| Database memory limit | wodenbase, 16 clients | PostgreSQL 18.6 + pgvector 0.8.7 | wodenbase throughput |
 | --- | ---: | ---: | ---: |
 | 32 GiB | 5,121 queries/s | 2,142 queries/s | **2.39x** |
 | 2 GiB | 458 queries/s | 139 queries/s | **3.29x** |
@@ -146,20 +147,19 @@ for coverage boundaries, the excluded differential target, and its separate run.
 
 ## Quick Start
 
-Build wodenbase 1.0.9 using [Build and connect](#build-and-connect), or create a
-local package with `scripts/package_release.py`. Downloads below provide MyDB
-1.0.8, the release preceding the wodenbase rename, with its original executable
-names and storage formats.
+Download [wodenbase 1.0.9](https://github.com/yzsind/wodenbase/releases/tag/v1.0.9). Each package includes `wodenbase`, `wodenbase-cli`, `wodenbase-backup`, and license materials; Linux packages also include the systemd installer. Verify downloads with `SHA256SUMS`.
 
-Historical downloads: [MyDB 1.0.8 release page](https://github.com/yzsind/wodenbase/releases/tag/v1.0.8).
+For a source build, follow [Build and connect](#build-and-connect); use
+`scripts/package_release.py` to create a local package.
 
-| Platform or file | GitHub | Fast download in China |
+| Platform | GitHub | China download acceleration |
 | --- | --- | --- |
-| macOS Apple Silicon | [tar.gz](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) |
-| Linux x86_64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) |
-| Linux ARM64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) |
-| Windows x64 | [zip](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-windows-x86_64.zip) | [zip](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-windows-x86_64.zip) |
-| SHA-256 checksums | [SHA256SUMS](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/SHA256SUMS) | [SHA256SUMS](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/SHA256SUMS) |
+| macOS Apple Silicon | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.9/wodenbase-1.0.9-macos-arm64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.9/wodenbase-1.0.9-macos-arm64.tar.gz) |
+| Linux x86_64 (glibc 2.17+) | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.9/wodenbase-1.0.9-linux-x86_64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.9/wodenbase-1.0.9-linux-x86_64.tar.gz) |
+| Linux ARM64 (glibc 2.17+) | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.9/wodenbase-1.0.9-linux-arm64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.9/wodenbase-1.0.9-linux-arm64.tar.gz) |
+| Windows x64 | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.9/wodenbase-1.0.9-windows-x86_64.zip) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.9/wodenbase-1.0.9-windows-x86_64.zip) |
+| Build information | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.9/wodenbase-1.0.9-build-info.json) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.9/wodenbase-1.0.9-build-info.json) |
+| SHA-256 checksums | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.9/SHA256SUMS) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.9/SHA256SUMS) |
 
 ### Run a locally built wodenbase binary
 
@@ -167,7 +167,6 @@ Build this checkout or extract a newly built wodenbase package, then open a term
 directory containing the executable. On macOS or Linux, start it with:
 
 ```bash
-chmod +x ./wodenbase
 ./wodenbase --data-dir ./data
 ```
 
@@ -238,7 +237,7 @@ git clone https://github.com/yzsind/wodenbase.git wodenbase
 cd wodenbase
 cargo build --release --locked --bin wodenbase
 
-WB_DATA_DIR=/tmp/mydb/data \
+WB_DATA_DIR=/tmp/wodenbase/data \
   ./target/release/wodenbase --port 8738
 ```
 
