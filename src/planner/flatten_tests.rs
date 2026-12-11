@@ -190,6 +190,30 @@ fn flattens_qualified_references_and_two_level_chain() {
 }
 
 #[test]
+fn flattens_alias_key_with_unused_aggregate_ratio_column() {
+    let (_dir, engine) = tables_engine();
+    let (select, applied) = flatten_sql(
+        engine.db_for_tests(),
+        "SELECT COALESCE(k, '合计') AS name, SUM(amount) AS amount \
+         FROM (SELECT CASE WHEN k IS NULL THEN '未知' ELSE k END AS k, \
+                      SUM(x) AS amount, \
+                      CASE WHEN SUM(x) = 0 THEN 0 \
+                           ELSE CONCAT(TRUNCATE(SUM(y) / SUM(x) * 100, 2), '%') \
+                      END AS ratio \
+               FROM t GROUP BY k) a \
+         GROUP BY k WITH ROLLUP",
+    );
+    assert_eq!(
+        applied, 1,
+        "the inner ratio column is unused and must not block the merge"
+    );
+    assert!(select.derived.is_none());
+    assert!(matches!(&select.group_by[0], Expr::Case { .. }));
+    let items = projection_exprs(&select);
+    assert!(is_sum_of(items[1].0, "x"));
+}
+
+#[test]
 fn flatten_collapses_only_supported_shapes() {
     let cases = [
         // HAVING on the outer block.

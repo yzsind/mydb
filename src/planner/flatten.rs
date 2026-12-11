@@ -52,13 +52,17 @@ struct DerivedColumn {
     /// Expression the derived table computes for this output column.
     expr: Expr,
     /// `SUM(arg)` argument when this output is an aggregate the outer query
-    /// may collapse; `None` for a plain (group-key-derived) value.
+    /// may collapse; `None` for a plain (group-key-derived) value or for an
+    /// aggregate expression that the outer query must not reference.
     sum_arg: Option<Expr>,
+    /// True when the output is a scalar expression without aggregate state,
+    /// so it may be substituted directly into the merged group/projection.
+    plain: bool,
 }
 
 impl DerivedColumn {
     fn as_plain(&self) -> Option<&Expr> {
-        self.sum_arg.is_none().then_some(&self.expr)
+        self.plain.then_some(&self.expr)
     }
 }
 
@@ -306,19 +310,20 @@ fn derived_columns(
         let sum_arg = match sum_argument(expr) {
             Some(Ok(arg)) => Some(arg),
             Some(Err(())) => return None,
-            None => {
-                // A non-SUM aggregate cannot be reasoned about here.
-                if contains_aggregate(expr) {
-                    return None;
-                }
-                None
-            }
+            None => None,
         };
+        // Expressions such as a ratio CASE contain aggregate calls and are
+        // not themselves a group value.  They are harmless when the outer
+        // query does not reference them; keep the column with plain=false so
+        // outer translation refuses a reference instead of rejecting the
+        // whole block up front.
+        let plain = !contains_aggregate(expr);
         columns.insert(
             key,
             DerivedColumn {
                 expr: expr.clone(),
                 sum_arg,
+                plain,
             },
         );
     }
@@ -355,8 +360,31 @@ fn normalized_group_keys(
     let mut keys = Vec::with_capacity(inner.group_by.len());
     for key in &inner.group_by {
         let resolved = match key {
-            Expr::Identifier(name) if scope.column_matches(None, name, true) == 0 => {
-                columns.get(&name.to_ascii_lowercase())?.as_plain()?.clone()
+            Expr::Identifier(name) => {
+                let lower = name.to_ascii_lowercase();
+                if let Some(column) = columns.get(&lower) {
+                    // The grouped derived output is what the outer query
+                    // re-aggregates.  When the group key names that output,
+                    // group by the derived expression rather than a source
+                    // column that happens to share its name.
+                    if let Some(candidate) = column.as_plain() {
+                        if plain_scalar_expr(candidate) && !contains_nondeterministic(candidate) {
+                            candidate.clone()
+                        } else if scope.column_matches(None, name, true) == 0 {
+                            return None;
+                        } else {
+                            key.clone()
+                        }
+                    } else if scope.column_matches(None, name, true) == 0 {
+                        return None;
+                    } else {
+                        key.clone()
+                    }
+                } else if scope.column_matches(None, name, true) == 0 {
+                    return None;
+                } else {
+                    key.clone()
+                }
             }
             _ => key.clone(),
         };
