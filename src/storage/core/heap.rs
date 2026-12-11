@@ -1918,6 +1918,10 @@ impl HeapFile {
         }
         let mut meta = encode_heap_meta(&self.path, pages);
         set_page_lsn_if_formatted(&mut meta, build_lsn);
+        // Opening the private heap may have cached its initial allocation
+        // page. Retire that image and wait for any in-flight flush before
+        // installing the final frontier through the direct file handle.
+        self.buffer_pool.discard_page(&self.page_key(0))?;
         write_all_at(&self.file, &meta, 0).map_err(io_err)
     }
 

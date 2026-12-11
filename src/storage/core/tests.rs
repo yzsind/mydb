@@ -32154,6 +32154,9 @@ fn private_heap_seals_out_of_order_writes_before_reopen() {
         [RowId::new(1, 0)]
     );
     heap.finish_shadow_allocation(17).unwrap();
+    let meta = heap.buffer_pool.read_raw_page(heap.page_key(0)).unwrap();
+    assert_eq!(decode_heap_meta(&meta, &page_owner(&path)).unwrap(), 3);
+    assert_eq!(page_lsn(&meta), 17);
     heap.sync_shadow_direct().unwrap();
     drop(heap);
     let bytes = fs::read(&path).unwrap();
