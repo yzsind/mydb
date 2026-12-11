@@ -717,6 +717,8 @@ impl LoadDataIndexKeyBatch {
     }
 }
 
+const PRELOGGED_INSERT_CHUNK_ROWS: usize = 4096;
+
 pub(crate) struct LoadDataIndexBuilders {
     table_id: u64,
     plans: Vec<LoadDataIndexPlan>,
@@ -1588,6 +1590,7 @@ impl LoadDataIndexBuilders {
                     &index,
                     diagnostic_name,
                     sorted,
+                    PRELOGGED_INSERT_CHUNK_ROWS,
                 );
             }
             match sorted {
@@ -1639,8 +1642,9 @@ impl LoadDataIndexBuilders {
         index: &IndexSchema,
         diagnostic_name: &str,
         sorted: LoadDataSortedEntries,
+        chunk_size: usize,
     ) -> Result<(), QueryError> {
-        const CHUNK: usize = 4096;
+        debug_assert!((1..=PRELOGGED_INSERT_CHUNK_ROWS).contains(&chunk_size));
         let mut previous_unique = None;
         let flush = |entries: &mut Vec<(IndexKey, RowId)>| -> Result<(), QueryError> {
             if entries.is_empty() {
@@ -1650,7 +1654,7 @@ impl LoadDataIndexBuilders {
         };
         match sorted {
             LoadDataSortedEntries::Encoded { program, sorted } => {
-                let mut chunk = Vec::with_capacity(CHUNK);
+                let mut chunk = Vec::with_capacity(chunk_size);
                 for entry in validated_encoded_index_iter(sorted, program, index)? {
                     let entry = entry?;
                     Self::validate_prelogged_unique_entry(
@@ -1661,14 +1665,14 @@ impl LoadDataIndexBuilders {
                         &entry,
                     )?;
                     chunk.push((entry.key, entry.row_id));
-                    if chunk.len() == CHUNK {
+                    if chunk.len() == chunk_size {
                         flush(&mut chunk)?;
                     }
                 }
                 flush(&mut chunk)
             }
             LoadDataSortedEntries::Generic(SortedIndexEntries::Memory(entries)) => {
-                let mut chunk = Vec::with_capacity(CHUNK);
+                let mut chunk = Vec::with_capacity(chunk_size);
                 for entry in entries {
                     Self::validate_prelogged_unique_entry(
                         file,
@@ -1678,7 +1682,7 @@ impl LoadDataIndexBuilders {
                         &entry,
                     )?;
                     chunk.push((entry.key, entry.row_id));
-                    if chunk.len() == CHUNK {
+                    if chunk.len() == chunk_size {
                         flush(&mut chunk)?;
                     }
                 }
@@ -1686,7 +1690,7 @@ impl LoadDataIndexBuilders {
             }
             LoadDataSortedEntries::Generic(SortedIndexEntries::Spilled(runs)) => {
                 let mut merger = runs.into_merger()?;
-                let mut chunk = Vec::with_capacity(CHUNK);
+                let mut chunk = Vec::with_capacity(chunk_size);
                 while let Some(entry) = merger.next_entry()? {
                     Self::validate_prelogged_unique_entry(
                         file,
@@ -1696,7 +1700,7 @@ impl LoadDataIndexBuilders {
                         &entry,
                     )?;
                     chunk.push((entry.key, entry.row_id));
-                    if chunk.len() == CHUNK {
+                    if chunk.len() == chunk_size {
                         flush(&mut chunk)?;
                     }
                 }

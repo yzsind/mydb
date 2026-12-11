@@ -63,6 +63,7 @@ pub(crate) struct ShadowGenerationBuilder {
     db: Arc<Database>,
     live_table: Arc<TableSchema>,
     shadow_table: TableSchema,
+    heap: HeapHandle,
     txn_id: u64,
     build_lsn: u64,
     total_rows: u64,
@@ -71,7 +72,14 @@ pub(crate) struct ShadowGenerationBuilder {
     published: bool,
 }
 
+struct PrivateFixedBatch {
+    keys: Vec<u8>,
+    rows: Vec<RowId>,
+    _charge: crate::engine::executor::mem_budget::ControlledMemoryCharge,
+}
+
 enum PrivateIndexInput {
+    Fixed(PrivateFixedBatch),
     Batch(Vec<LoadDataIndexKeyBatch>, Arc<[RowId]>),
     Finish,
 }
@@ -107,6 +115,7 @@ impl PrivateIndexFeeds {
                             PrivateIndexInput::Batch(keys, rows) => {
                                 lane.push_batch(&db, txn_id, keys, &rows)?;
                             }
+                            PrivateIndexInput::Fixed(_) => unreachable!("grouped index feed"),
                             PrivateIndexInput::Finish => {
                                 lane.finish(&db, txn_id)?;
                                 for path in files {
@@ -169,6 +178,170 @@ impl PrivateIndexFeeds {
     }
 }
 
+/// The exclusively owned file is unreachable from the catalog. No shared
+/// index handle or database latch is held while waiting for another batch.
+/// The emitted prefix itself is the replay source. If a later key is out of
+/// order, validate a small sorted tail against the tree, or replay its prefix
+/// in bounded chunks for a full rebuild when the remaining input is large.
+fn build_private_ordered_index(
+    db: &Database,
+    txn_id: u64,
+    path: &Path,
+    plan: LoadDataIndexPlan,
+    rx: std::sync::mpsc::Receiver<PrivateIndexInput>,
+) -> Result<(), QueryError> {
+    let LoadDataIndexSorter::Encoded {
+        program,
+        mut sorter,
+    } = plan.sorter
+    else {
+        unreachable!("ordered index requires fixed integer keys")
+    };
+    let widths = program.fixed_signed_widths.as_deref().unwrap();
+    let left = widths[0];
+    let right = widths.get(1).copied();
+    let split = usize::from(left) + 1;
+    let stride = program.fixed_key_width().expect("fixed key width");
+    let finish_degree = sorter.sort_degree;
+    sorter.sort_degree = 1;
+    let file = IndexFile::open_rebuilt_with_durability(
+        path.to_path_buf(),
+        db.log.clone(),
+        db.config.durability,
+        db.buffer_pool.clone(),
+    )?;
+    let receive = || -> Result<Option<PrivateFixedBatch>, QueryError> {
+        crate::engine::cancel::check_cancelled()?;
+        match rx.recv() {
+            Ok(PrivateIndexInput::Fixed(batch))
+                if batch.rows.len().checked_mul(stride) == Some(batch.keys.len()) =>
+            {
+                Ok(Some(batch))
+            }
+            Ok(PrivateIndexInput::Finish) => Ok(None),
+            Ok(_) => Err(error(
+                crate::error::catalog::ER_GET_ERRNO,
+                "invalid private fixed-key batch",
+            )),
+            Err(_) => Err(error(
+                crate::error::catalog::ER_QUERY_INTERRUPTED,
+                "private index feed cancelled",
+            )),
+        }
+    };
+    let mut unordered = false;
+    let mut batch: Option<PrivateFixedBatch> = None;
+    let mut position = 0;
+    let mut previous = None;
+    let entries = std::iter::from_fn(|| loop {
+        if let Some(current) = &batch {
+            if let Some(&id) = current.rows.get(position) {
+                let bytes = &current.keys[position * stride..][..stride];
+                if bytes[0] != 1 || right.is_some() && bytes[split] != 1 {
+                    unordered = true;
+                    return None;
+                }
+                let key = (
+                    decode_fixed_signed(&bytes[..split], left),
+                    right.map_or(0, |width| decode_fixed_signed(&bytes[split..], width)),
+                );
+                if previous.is_some_and(|prior| prior >= key) {
+                    unordered = true;
+                    return None;
+                }
+                previous = Some(key);
+                position += 1;
+                return Some(Ok((key, id)));
+            }
+        }
+        drop(batch.take());
+        let next = match receive() {
+            Ok(Some(next)) => next,
+            Ok(None) => return None,
+            Err(err) => return Some(Err(err)),
+        };
+        batch = Some(next);
+        position = 0;
+    });
+    if right.is_some() {
+        file.bulk_load_prelogged_sorted_pair_int_stream(txn_id, plan.last_lsn, entries)?;
+    } else {
+        file.bulk_load_prelogged_sorted_single_int_stream(
+            txn_id,
+            plan.last_lsn,
+            entries.map(|entry| entry.map(|((a, _), id)| (a, id))),
+        )?;
+    }
+    if unordered {
+        let remaining = batch.take().expect("inversion has a current batch");
+        let mut suffix_rows = (remaining.rows.len() - position) as u64;
+        sorter.push_fixed_keys_with_row_ids(
+            db.data_dir(),
+            &remaining.keys[position * stride..],
+            stride,
+            &remaining.rows[position..],
+        )?;
+        drop(remaining);
+        while let Some(next) = receive()? {
+            suffix_rows += next.rows.len() as u64;
+            sorter.push_fixed_keys_with_row_ids(db.data_dir(), &next.keys, stride, &next.rows)?;
+        }
+        sorter.sort_degree = finish_degree;
+        // A handful of indexed probes costs less than replaying a large
+        // prefix. Bound the incremental path by both its page count and
+        // one normal insertion chunk. Larger tails retain the bulk build.
+        if suffix_rows <= file.page_count().min(PRELOGGED_INSERT_CHUNK_ROWS as u64) {
+            let sorted = sorter.finish(db.data_dir())?;
+            let scratch = (suffix_rows as usize + 1)
+                * (std::mem::size_of::<IndexEntry>() + std::mem::size_of::<(IndexKey, RowId)>());
+            let _tail = file.reserve_direct_build_scratch(scratch)?;
+            LoadDataIndexBuilders::finish_prelogged_existing_file(
+                &file,
+                txn_id,
+                plan.last_lsn,
+                &plan.index,
+                &plan.diagnostic_name,
+                LoadDataSortedEntries::Encoded { program, sorted },
+                suffix_rows as usize,
+            )?;
+        } else {
+            // The stream ended immediately before the offending row. The detached
+            // tree contains every accepted (key, RowId) through that point.
+            const REPLAY_ROWS: usize = 256;
+            {
+                let _replay = file.reserve_direct_build_scratch(
+                    (REPLAY_ROWS + 1) * std::mem::size_of::<(IndexKey, RowId)>(),
+                )?;
+                let mut after = None;
+                loop {
+                    crate::engine::cancel::check_cancelled()?;
+                    let prefix =
+                        file.range_entries_chunk(None, None, after.as_ref(), REPLAY_ROWS)?;
+                    if prefix.is_empty() {
+                        break;
+                    }
+                    after = prefix.last().cloned();
+                    for (key, id) in prefix {
+                        sorter.push(db.data_dir(), program.encode_key(&key)?, id)?;
+                    }
+                }
+            }
+            file.reset_empty_index_direct()?;
+            let sorted = sorter.finish(db.data_dir())?;
+            bulk_load_prelogged_encoded_sorted(
+                &file,
+                txn_id,
+                plan.last_lsn,
+                &plan.index,
+                program,
+                sorted,
+            )?;
+        }
+    }
+    file.flush()?;
+    sync_private_index_file(path)
+}
+
 fn sync_private_index_file(path: &Path) -> Result<(), QueryError> {
     OpenOptions::new().read(true).open(path).and_then(|file| file.sync_all()).map_err(io_err)
 }
@@ -184,7 +357,7 @@ pub(crate) struct ShadowHeapAppender {
     db: Arc<Database>,
     fulltext_table: Option<Arc<TableSchema>>,
     txn_id: u64,
-    shadow_id: u64,
+    heap: HeapHandle,
     build_lsn: u64,
     order: Arc<(Mutex<ShadowAppendOrder>, Condvar)>,
 }
@@ -396,10 +569,8 @@ impl Database {
         fs::write(&heap_path, encode_heap_meta(&heap_path, 1)).map_err(io_err)?;
         self.remove_heap_cache_entry(shadow_id)?;
         self.set_cached_heap_codec(shadow_id, table.row_codec.clone())?;
-        self.with_heap_read(shadow_id, |heap| {
-            heap.set_shadow_direct_nocache(true);
-            Ok(())
-        })?;
+        let heap = self.heap_handle(shadow_id)?;
+        heap.read().set_shadow_direct_nocache(true);
         let index_builders = match self.shadow_load_data_index_builders(&shadow_table, index_estimates) {
             Ok(builders) => builders,
             Err(err) => {
@@ -413,6 +584,7 @@ impl Database {
             db: Arc::clone(self),
             live_table: table,
             shadow_table,
+            heap,
             txn_id,
             build_lsn: self.log.lock().last_lsn(),
             total_rows: 0,
@@ -495,6 +667,104 @@ impl Database {
 }
 
 impl ShadowGenerationBuilder {
+    /// Dedicate one of the LOAD workers to the private index. With fewer
+    /// than two parse workers left, retain the coordinator's ordinary build.
+    pub(crate) fn start_ordered_load_feed(&mut self, degree: usize) -> Result<bool, QueryError> {
+        if degree < 3 || self.db.config.durability == DurabilityMode::Memory {
+            return Ok(false);
+        }
+        let builders = self
+            .index_builders
+            .as_mut()
+            .expect("private index builders");
+        let [plan] = builders.plans.as_slice() else {
+            return Ok(false);
+        };
+        if !plan.empty_at_start
+            || !plan.index.unique
+            || !matches!(&plan.sorter,
+            LoadDataIndexSorter::Encoded { program, .. } if matches!(program.physical_lane,
+                EncodedPhysicalLane::SingleInt | EncodedPhysicalLane::PairInt))
+        {
+            return Ok(false);
+        }
+        let path = self.db.index_path_for_table_schema(
+            &self.shadow_table,
+            self.shadow_table.id,
+            &plan.index.name,
+        );
+        self.db
+            .remove_index_cache_entry(self.shadow_table.id, &plan.index.name)?;
+        self.db
+            .buffer_pool
+            .discard_file(&Arc::new(BufferPool::index_file_key(path.clone())))?;
+        let plan = builders.plans.pop().unwrap();
+        let db = self.db.clone();
+        let txn = self.txn_id;
+        let cancellation = crate::engine::cancel::CancellationSnapshot::capture();
+        let (input, rx) = std::sync::mpsc::sync_channel(1);
+        let worker = crate::util::thread_spawn::Builder::new()
+            .name("wodenbase-private-index-feed".into())
+            .spawn(move || {
+                let _cancel = cancellation.enter();
+                let _reclaim =
+                    crate::engine::executor::mem_budget::ReclaimDatabaseScope::enter(&db);
+                build_private_ordered_index(&db, txn, &path, plan, rx)
+            })
+            .map_err(io_err)?;
+        self.index_feeds = Some(PrivateIndexFeeds {
+            inputs: vec![input],
+            workers: vec![worker],
+        });
+        Ok(true)
+    }
+
+    pub(crate) fn feed_load_batch(
+        &mut self,
+        mut keys: Vec<LoadDataIndexKeyBatch>,
+        rows: Vec<RowId>,
+        mut charge: crate::engine::executor::mem_budget::ControlledMemoryCharge,
+    ) -> Result<(), QueryError> {
+        let Some(feeds) = &mut self.index_feeds else {
+            return self.feed_prepared_batch(keys, &rows);
+        };
+        let Some(LoadDataIndexKeyBatch::EncodedFixed { keys, .. }) = keys.pop() else {
+            return Err(error(
+                crate::error::catalog::ER_GET_ERRNO,
+                "private LOAD index requires fixed keys",
+            ));
+        };
+        let count = rows.len() as u64;
+        let retained = keys
+            .capacity()
+            .saturating_add(rows.capacity() * std::mem::size_of::<RowId>());
+        if retained > charge.bytes() {
+            charge.try_grow(retained - charge.bytes())?;
+        } else {
+            charge.shrink(charge.bytes() - retained);
+        }
+        let started = Instant::now();
+        let batch = PrivateFixedBatch {
+            keys,
+            rows,
+            _charge: charge,
+        };
+        if feeds.inputs[0]
+            .send(PrivateIndexInput::Fixed(batch))
+            .is_err()
+        {
+            feeds.join()?;
+            return Err(error(
+                crate::error::catalog::ER_GET_ERRNO,
+                "private index feed stopped",
+            ));
+        }
+        LOAD_SHADOW_INDEX_FEED_US
+            .fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+        self.total_rows += count;
+        Ok(())
+    }
+
     pub(crate) fn start_parallel_index_feed(&mut self, workers: usize) -> Result<(), QueryError> {
         let lanes = self
             .index_builders
@@ -514,7 +784,7 @@ impl ShadowGenerationBuilder {
             db: Arc::clone(&self.db),
             fulltext_table: self.live_table.indexes.iter().any(|index| index.is_fulltext()).then(|| self.live_table.clone()),
             txn_id: self.txn_id,
-            shadow_id: self.shadow_table.id,
+            heap: self.heap.clone(),
             build_lsn: self.build_lsn,
             order: Arc::new((
                 Mutex::new(ShadowAppendOrder {
@@ -554,10 +824,10 @@ impl ShadowGenerationBuilder {
             .take()
             .expect("shadow index builders finish once");
         let sync_heap = || {
-            self.db.with_heap_read(self.shadow_table.id, |heap| {
-                heap.set_shadow_direct_nocache(false);
-                heap.sync_shadow_direct()
-            })
+            let heap = self.heap.read();
+            heap.set_shadow_direct_nocache(false);
+            heap.finish_shadow_allocation(self.build_lsn)?;
+            heap.sync_shadow_direct()
         };
         let heap_synced = self.index_feeds.is_some();
         if let Some(feeds) = self.index_feeds.take() {
@@ -695,14 +965,23 @@ impl ShadowHeapAppender {
         batch_idx: usize,
         payloads: Vec<Vec<u8>>,
     ) -> Result<Vec<RowId>, QueryError> {
-        if payloads.is_empty() {
+        self.append_slices(batch_idx, payloads.iter().map(Vec::as_slice))
+    }
+
+    pub(crate) fn append_slices<'a>(
+        &self,
+        batch_idx: usize,
+        payloads: impl ExactSizeIterator<Item = &'a [u8]>,
+    ) -> Result<Vec<RowId>, QueryError> {
+        if payloads.len() == 0 {
             return Ok(Vec::new());
         }
+        let refs = payloads.collect::<Vec<_>>();
+        let source_bytes = refs.iter().map(|payload| payload.len() as u64).sum();
         let fulltext_rows = self.fulltext_table.as_ref().map(|table| {
-            payloads.iter().map(|payload| decode_row_schema_ext_for_layout(payload,
+            refs.iter().map(|payload| decode_row_schema_ext_for_layout(payload,
                 &table.row_codec, table.row_codec.active_layout_id, false)).collect::<Result<Vec<_>, _>>()
         }).transpose()?;
-        let refs = payloads.iter().map(Vec::as_slice).collect::<Vec<_>>();
         let scratch = refs
             .capacity()
             .saturating_mul(std::mem::size_of::<&[u8]>())
@@ -738,9 +1017,10 @@ impl ShadowHeapAppender {
                     "shadow append cancelled",
                 ));
             }
-            let first_page_id = self.db.with_heap_read(self.shadow_id, |heap| {
-                heap.reserve_prepared_shadow_batch_direct(&mut prepared)
-            })?;
+            let first_page_id = self
+                .heap
+                .read()
+                .reserve_prepared_shadow_batch_direct(&mut prepared)?;
             // One statement's parallel appenders share a transaction shard.
             // Keep its counter RMW inside the ordered writer lane as well.
             if let (Some(table), Some(rows)) = (&self.fulltext_table, &fulltext_rows) {
@@ -751,15 +1031,16 @@ impl ShadowHeapAppender {
             ready.notify_all();
             first_page_id
         };
-        let row_ids = self.db.with_heap_read(self.shadow_id, |heap| {
-            heap.write_reserved_shadow_batch_direct(prepared, first_page_id)
-        })?;
+        let row_ids = self
+            .heap
+            .read()
+            .write_reserved_shadow_batch_direct(prepared, first_page_id)?;
         LOAD_SHADOW_HEAP_WRITE_US.fetch_add(
             started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64,
             Ordering::Relaxed,
         );
         LOAD_SHADOW_SOURCE_BYTES.fetch_add(
-            payloads.iter().map(|payload| payload.len() as u64).sum(),
+            source_bytes,
             Ordering::Relaxed,
         );
         Ok(row_ids)

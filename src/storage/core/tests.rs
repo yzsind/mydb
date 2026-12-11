@@ -32131,6 +32131,52 @@ fn private_heap_page_buffer_alignment_and_capacity() {
 }
 
 #[test]
+fn private_heap_seals_out_of_order_writes_before_reopen() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let path = dir.path().join("ordered.heap");
+    let log = test_log(dir.path());
+    let heap = HeapFile::open(path.clone(), 1, log.clone()).unwrap();
+    let mut first = HeapFile::prepare_shadow_payload_batch_direct(17, &[b"first"]).unwrap();
+    let mut last = HeapFile::prepare_shadow_payload_batch_direct(17, &[b"last"]).unwrap();
+    let lo = heap
+        .reserve_prepared_shadow_batch_direct(&mut first)
+        .unwrap();
+    let hi = heap
+        .reserve_prepared_shadow_batch_direct(&mut last)
+        .unwrap();
+    assert!(heap.finish_shadow_allocation(17).is_err());
+    assert_eq!(
+        heap.write_reserved_shadow_batch_direct(last, hi).unwrap(),
+        [RowId::new(2, 0)]
+    );
+    assert_eq!(
+        heap.write_reserved_shadow_batch_direct(first, lo).unwrap(),
+        [RowId::new(1, 0)]
+    );
+    heap.finish_shadow_allocation(17).unwrap();
+    heap.sync_shadow_direct().unwrap();
+    drop(heap);
+    let bytes = fs::read(&path).unwrap();
+    let owner = page_owner(&path);
+    let meta = &bytes[..PAGE_SIZE];
+    assert_eq!(decode_heap_meta(meta, &owner).unwrap(), 3);
+    assert_eq!(page_lsn(meta), 17);
+    for (page_id, expected) in [(1, b"first".as_slice()), (2, b"last".as_slice())] {
+        let page = &bytes[page_id * PAGE_SIZE..][..PAGE_SIZE];
+        validate_page_owner(page, &owner, page_id as u64).unwrap();
+        assert_eq!(read_u32(page, 16), page_checksum(page, 16));
+        assert_eq!(
+            HeapPageView::from_validated(page).payload(0).unwrap(),
+            Some(expected)
+        );
+    }
+    assert_eq!(
+        HeapFile::open(path, 1, log).unwrap().page_count().unwrap(),
+        3
+    );
+}
+
+#[test]
 fn private_heap_batch_reservation_covers_wide_row_page_fragmentation() {
     let payloads = vec![vec![7u8; 10000]; 257];
     let refs = payloads.iter().map(Vec::as_slice).collect::<Vec<_>>();

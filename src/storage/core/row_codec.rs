@@ -267,22 +267,28 @@ impl CompiledDirectRowEncoder {
         })
     }
 
-    pub(crate) fn begin_row(
-        &self,
+    pub(crate) fn prefix_bytes(&self) -> usize {
+        self.prefix.len()
+    }
+
+    pub(crate) fn begin_row<'a>(
+        &'a self,
+        out: &'a mut Vec<u8>,
         txn_id: u64,
         variable_bytes_hint: usize,
-    ) -> DirectRowPayloadBuilder<'_> {
-        let mut out = Vec::with_capacity(self.prefix.len().saturating_add(variable_bytes_hint));
+    ) -> DirectRowPayloadBuilder<'a> {
+        let start = out.len();
+        out.reserve(self.prefix.len().saturating_add(variable_bytes_hint));
         let header_delta = if txn_id == 0 {
             // Zero transaction IDs omit the optional eight-byte field in the
             // canonical format. Keep the reserved undo slot in both forms.
             out.extend_from_slice(&self.prefix[..2]);
-            out[1] &= !FLAG_HAS_LAST_TXN_ID;
+            out[start + 1] &= !FLAG_HAS_LAST_TXN_ID;
             out.extend_from_slice(&self.prefix[10..]);
             8
         } else {
             out.extend_from_slice(&self.prefix);
-            out[2..10].copy_from_slice(&txn_id.to_le_bytes());
+            out[start + 2..start + 10].copy_from_slice(&txn_id.to_le_bytes());
             0
         };
         let payload_base = out.len();
@@ -290,9 +296,9 @@ impl CompiledDirectRowEncoder {
             program: self,
             out,
             next_column: 0,
-            null_bitmap_start: self.null_bitmap_start - header_delta,
-            fixed_start: self.fixed_start - header_delta,
-            dir_start: self.dir_start - header_delta,
+            null_bitmap_start: start + self.null_bitmap_start - header_delta,
+            fixed_start: start + self.fixed_start - header_delta,
+            dir_start: start + self.dir_start - header_delta,
             payload_base,
         }
     }
@@ -300,7 +306,7 @@ impl CompiledDirectRowEncoder {
 
 pub(crate) struct DirectRowPayloadBuilder<'a> {
     program: &'a CompiledDirectRowEncoder,
-    out: Vec<u8>,
+    out: &'a mut Vec<u8>,
     next_column: usize,
     null_bitmap_start: usize,
     fixed_start: usize,
@@ -444,7 +450,7 @@ impl DirectRowPayloadBuilder<'_> {
         let offset = (self.out.len() - self.payload_base) as u32;
         self.out.extend_from_slice(value);
         write_dir_entry(
-            &mut self.out,
+            self.out,
             self.dir_start,
             var_ord,
             offset,
@@ -467,7 +473,7 @@ impl DirectRowPayloadBuilder<'_> {
             self.out[self.null_bitmap_start + (idx >> 3)] |= 1u8 << (idx & 7);
             if let Some(var_ord) = layout.var_ords[idx] {
                 let offset = (self.out.len() - self.payload_base) as u32;
-                write_dir_entry(&mut self.out, self.dir_start, var_ord, offset, 0)?;
+                write_dir_entry(self.out, self.dir_start, var_ord, offset, 0)?;
             }
         } else if let Some(fixed_off) = layout.fixed_offsets[idx] {
             let width = fixed_width_for_kind(&column.kind).expect("fixed offset has fixed kind");
@@ -479,7 +485,7 @@ impl DirectRowPayloadBuilder<'_> {
         } else {
             let var_ord = layout.var_ords[idx].expect("variable column has directory ordinal");
             let offset = (self.out.len() - self.payload_base) as u32;
-            encode_var_for_kind(&column.kind, value, &mut self.out)?;
+            encode_var_for_kind(&column.kind, value, self.out)?;
             let len = (self.out.len() - self.payload_base)
                 .checked_sub(offset as usize)
                 .ok_or_else(|| {
@@ -488,20 +494,20 @@ impl DirectRowPayloadBuilder<'_> {
                         "row is too large",
                     )
                 })?;
-            write_dir_entry(&mut self.out, self.dir_start, var_ord, offset, len as u32)?;
+            write_dir_entry(self.out, self.dir_start, var_ord, offset, len as u32)?;
         }
         self.next_column += 1;
         Ok(())
     }
 
-    pub(crate) fn finish(self) -> Result<Vec<u8>, QueryError> {
+    pub(crate) fn finish(self) -> Result<(), QueryError> {
         if self.next_column != self.program.layout.columns.len() {
             return Err(error(
                 crate::error::catalog::ER_GET_ERRNO,
                 "direct row encoder received too few fields",
             ));
         }
-        Ok(self.out)
+        Ok(())
     }
 }
 
@@ -8178,11 +8184,14 @@ mod row_codec_tests {
         let program = CompiledDirectRowEncoder::compile(&c).unwrap();
         for values in cases {
             let expected = encode_visible_row_payload(&values, &c, 42).unwrap();
-            let mut direct = program.begin_row(42, 64);
+            let mut output = vec![0xa5; 19];
+            let mut direct = program.begin_row(&mut output, 42, 64);
             for value in &values {
                 direct.push_value(value).unwrap();
             }
-            assert_eq!(direct.finish().unwrap(), expected);
+            direct.finish().unwrap();
+            assert_eq!(&output[..19], &[0xa5; 19]);
+            assert_eq!(&output[19..], expected);
         }
     }
 
@@ -8205,12 +8214,14 @@ mod row_codec_tests {
             for txn in [0, 1, 42, u64::MAX] {
                 let expected = encode_visible_row_payload(&values, &c, txn).unwrap();
                 assert!(estimate_value_section_len(&values, &c, &[]) >= expected.len());
-                let mut direct = program.begin_row(txn, 0);
+                let mut output = vec![0xa5; 19];
+                let mut direct = program.begin_row(&mut output, txn, 0);
                 for value in &values {
                     direct.push_value(value).unwrap();
                 }
+                direct.finish().unwrap();
                 assert_eq!(
-                    direct.finish().unwrap(),
+                    &output[19..],
                     expected,
                     "count={count} txn={txn}"
                 );
@@ -8262,7 +8273,8 @@ mod row_codec_tests {
                 Value::String(String::from_utf8(right.to_vec()).unwrap()),
             ];
             let expected = encode_visible_row_payload(&values, &c, 99).unwrap();
-            let mut direct = program.begin_row(99, left.len() + right.len());
+            let mut output = vec![0xa5; 19];
+            let mut direct = program.begin_row(&mut output, 99, left.len() + right.len());
             direct.push_i64(signed).unwrap();
             direct.push_u64(unsigned).unwrap();
             direct.push_decimal_compact(decimal, 2).unwrap();
@@ -8271,7 +8283,9 @@ mod row_codec_tests {
             direct.push_date_days(days).unwrap();
             direct.push_string_bytes(left).unwrap();
             direct.push_string_bytes(right).unwrap();
-            assert_eq!(direct.finish().unwrap(), expected);
+            direct.finish().unwrap();
+            assert_eq!(&output[..19], &[0xa5; 19]);
+            assert_eq!(&output[19..], expected);
         }
     }
 
