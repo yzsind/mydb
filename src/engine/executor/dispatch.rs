@@ -5666,6 +5666,108 @@ fn execute_create_user(
     Ok(QueryResponse::Ok)
 }
 
+pub(crate) fn check_root_password_recovery_target(
+    db: &Database,
+    target: &AccountKey,
+    unlock: bool,
+) -> Result<(), QueryError> {
+    let auth = db.auth_catalog();
+    let account = auth
+        .accounts
+        .get(&account_id(target))
+        .ok_or_else(|| crate::admin::context::failure("target root account does not exist"))?;
+    if target.user != "root"
+        || account.is_role
+        || !crate::engine::auth::is_supported_auth_plugin(&account.plugin)
+        || !crate::engine::auth::is_valid_authentication_string(
+            &account.plugin,
+            &account.authentication_string,
+        )
+    {
+        return Err(crate::admin::context::failure(
+            "target is not a supported root user account",
+        ));
+    }
+    if account.account_locked && !unlock {
+        return Err(crate::admin::context::failure(
+            "account is permanently locked; specify --unlock explicitly",
+        ));
+    }
+    Ok(())
+}
+
+/// Both entries are one ALTER USER transaction, including on logical replay.
+/// The outer DDL context contains only a placeholder, never the new plaintext.
+pub(crate) fn recover_root_password(
+    db: &Arc<Database>,
+    target: &AccountKey,
+    password: &str,
+    unlock: bool,
+) -> Result<(), (bool, QueryError)> {
+    use zeroize::Zeroize;
+    check_root_password_recovery_target(db, target, unlock).map_err(|e| (false, e))?;
+    {
+        let auth = db.auth_catalog();
+        let account = auth.accounts.get(&account_id(target)).unwrap();
+        if std::iter::once(account.authentication_string.as_str())
+            .chain(account.secondary_authentication_string.as_deref())
+            .any(|credential| {
+                crate::engine::auth::verify_plaintext_auth_string(
+                    &account.plugin,
+                    credential,
+                    password,
+                )
+            })
+        {
+            return Err((
+                false,
+                crate::error::catalog::ER_NOT_VALID_PASSWORD.error(
+                    "New recovery password must differ from the primary and retained passwords",
+                ),
+            ));
+        }
+    }
+    let source = format!("ALTER USER {} IDENTIFIED BY 'recovery-placeholder', {} DISCARD OLD PASSWORD ACCOUNT UNLOCK", target.display(), target.display());
+    let Statement::AlterUsers(statements) = parse_statement(&source).map_err(|_| {
+        (
+            false,
+            crate::admin::context::failure("cannot build recovery change"),
+        )
+    })?
+    else {
+        return Err((
+            false,
+            crate::admin::context::failure("invalid recovery change"),
+        ));
+    };
+    let session = SessionContext::system_default();
+    let query = crate::binlog::BinlogQueryContext::default();
+    let _ddl = crate::binlog::enter_ddl_txn_context("mysql", &source, &query, target);
+    let mut committing = false;
+    db.mutate_auth_catalog(|auth| {
+        for (index, stmt) in statements.into_iter().enumerate() {
+            let (mut effect, _) = apply_alter_user_with_password(
+                auth,
+                &session,
+                stmt,
+                (index == 0).then_some(password),
+            )?;
+            if let Some(secret) = effect.cache_password.as_mut() {
+                secret.zeroize();
+            }
+        }
+        let account = auth.accounts.get_mut(&account_id(target)).unwrap();
+        account.failed_login_count = 0;
+        account.locked_until_ms = None;
+        committing = true;
+        Ok(())
+    })
+    .map_err(|e| (committing, e))?;
+    crate::engine::auth::failed_login_clear(target);
+    crate::engine::auth::auth_cache_forget(target);
+    Ok(())
+}
+
 struct AlterUserEffects {
     target_key: AccountKey,
     clear_login_failures: bool,
@@ -5731,6 +5833,17 @@ fn apply_alter_user(
     session: &SessionContext,
     stmt: crate::parser::AlterUser,
 ) -> Result<(AlterUserEffects, Option<crate::engine::api::ResultSet>), QueryError> {
+    apply_alter_user_with_password(auth, session, stmt, None)
+}
+
+// The offline command lends its zeroizing input buffer. It never puts the new
+// plaintext in SQL, an AST, or the online authentication-cache hint.
+fn apply_alter_user_with_password(
+    auth: &mut crate::engine::auth::AuthCatalog,
+    session: &SessionContext,
+    stmt: crate::parser::AlterUser,
+    password_override: Option<&str>,
+) -> Result<(AlterUserEffects, Option<crate::engine::api::ResultSet>), QueryError> {
     // L4: RANDOM PASSWORD generates a 20-char ASCII password the executor
     // returns to the client. Resolve it up-front so we can both apply it
     // *and* surface it in the result set below.
@@ -5738,11 +5851,15 @@ fn apply_alter_user(
     if stmt.random_password {
         generated_random_password = Some(generate_random_password());
     }
-    let cache_password = generated_random_password.clone().or_else(|| {
-        (!stmt.password_is_pre_hashed)
-            .then(|| stmt.password.clone())
-            .flatten()
-    });
+    let cache_password = if password_override.is_some() {
+        None
+    } else {
+        generated_random_password.clone().or_else(|| {
+            (!stmt.password_is_pre_hashed)
+                .then(|| stmt.password.clone())
+                .flatten()
+        })
+    };
     let credential_cache_changed =
         cache_password.is_some() || stmt.plugin.is_some() || stmt.discard_old_password;
 
@@ -5854,18 +5971,18 @@ fn apply_alter_user(
         //   4. no password change → leave alone
         let new_auth_string: Option<String> = if let Some(ref plain) = generated_random_password {
             Some(checked_password_auth_string(&account.plugin, plain)?)
-        } else if let Some(password) = stmt.password.clone() {
+        } else if let Some(password) = password_override.or(stmt.password.as_deref()) {
             if stmt.password_is_pre_hashed {
-                Some(password)
+                Some(password.to_owned())
             } else {
                 // Stage 3: validate_password enforcement on the new plaintext
                 // (no-op unless the component is installed).
                 crate::engine::password_policy::validate_with_installation(
                     auth.password_validation_component,
-                    &password,
+                    password,
                     Some(&account.key.user),
                 )?;
-                Some(checked_password_auth_string(&account.plugin, &password)?)
+                Some(checked_password_auth_string(&account.plugin, password)?)
             }
         } else {
             None
@@ -5914,6 +6031,7 @@ fn apply_alter_user(
                 account.password_auth_string_reused(&new_auth, current_time_ms())
             } else if let Some(plain) = generated_random_password
                 .as_deref()
+                .or(password_override)
                 .or(stmt.password.as_deref())
             {
                 account.plaintext_password_reused(plain, current_time_ms())

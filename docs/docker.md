@@ -54,6 +54,9 @@ docker exec wodenbase wodenbase-backup --help
 On a fresh volume, wodenbase creates the `test` database. `WB_ROOT_PASSWORD` sets
 the initial administrator password only; it does not change accounts in an
 existing volume. If omitted on first start, the initial password is `root`.
+For [offline password recovery](password-recovery.md), stop the database container
+and run the recovery command in a separate container with the same data volume
+and OS UID; do not run it alongside the database process.
 
 The SQL client bundled by Debian also supports `--ssl`; an external MySQL 8.0
 client negotiates TLS by default when the server offers it. These first-start

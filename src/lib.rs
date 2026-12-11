@@ -18,6 +18,7 @@ extern crate self as wodenbase;
 #[cfg(test)]
 mod test_seed_setup;
 
+pub mod admin;
 pub mod backup;
 pub mod binlog;
 #[cfg(test)]

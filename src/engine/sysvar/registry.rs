@@ -401,6 +401,11 @@ impl Registry {
         if let Some(validate) = &var.validate {
             validate(&ReadCtx::new(Some(session), db, effective_scope), &coerced)?;
         }
+        let recovery_change = if effective_scope == Scope::Global && !set_scope.is_persist_only() {
+            crate::admin::context::before_change(db, var.def.name)?
+        } else {
+            None
+        };
         let account = set_scope
             .is_persist()
             .then(|| session.authenticated_as.clone());
@@ -461,6 +466,9 @@ impl Registry {
             )?;
         } else {
             apply()?;
+        }
+        if let Some(change) = recovery_change {
+            change.finish()?;
         }
         Ok(())
     }

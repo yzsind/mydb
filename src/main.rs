@@ -38,7 +38,12 @@ const WB_BANNER: &str = r#"
 fn main() -> std::io::Result<()> {
     let startup_started = Instant::now();
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == "backup") {
+    let first_arg = args.next();
+    if first_arg.as_deref() == Some(std::ffi::OsStr::new("admin")) {
+        // SAFETY: early dispatch precedes configuration and thread creation.
+        std::process::exit(unsafe { wodenbase::admin::cli_main(args.collect()) });
+    }
+    if first_arg.is_some_and(|arg| arg == "backup") {
         let Ok(args) = args.map(std::ffi::OsString::into_string).collect() else {
             eprintln!("wodenbase-backup: arguments must be valid UTF-8");
             std::process::exit(1);
@@ -298,11 +303,18 @@ async fn async_main(startup: StartupConfig, startup_started: Instant) -> std::io
     // pulls a streaming base backup from its master BEFORE the engine
     // opens, so recovery starts from a consistent snapshot.
     let snapshot = wodenbase::backup::native::is_snapshot(&data_dir).map_err(startup_error)?;
-    let _startup_directory_guard = if !snapshot {
+    let writable_directory = !snapshot
+        || wodenbase::storage::image::inspect(&data_dir)
+            .map_err(startup_error)?
+            .is_some_and(|image| image.state == wodenbase::storage::image::State::Writable);
+    let _startup_directory_guard = if writable_directory {
         Some(wodenbase::backup::lock_data_directory(&data_dir).map_err(startup_error)?)
     } else {
         None
     };
+    if writable_directory {
+        wodenbase::admin::context::begin_startup(&data_dir).map_err(startup_error)?;
+    }
     let _startup_retention_guard = if !snapshot {
         wodenbase::replication::prepare_private_metadata_directory(&data_dir)?;
         // Reject corrupt role metadata before recovery can mistake a physical
@@ -348,6 +360,9 @@ async fn async_main(startup: StartupConfig, startup_started: Instant) -> std::io
         wodenbase::replication::maybe_start_from_env(&repl).map_err(startup_error)?;
         let _wb_repl =
             wodenbase::repl::init_global(data_dir, Arc::clone(&engine)).map_err(startup_error)?;
+        let remote = _wb_repl.config().mode == wodenbase::repl::config::ReplMode::SemiSync;
+        wodenbase::admin::context::finish_startup(engine.db_handle(), remote)
+            .map_err(startup_error)?;
     }
     let tls_acceptor = match (config.ssl_mode, &config.ssl_cert, &config.ssl_key) {
         (SslMode::Disabled, Some(_), _) | (SslMode::Disabled, _, Some(_)) => {
@@ -492,6 +507,7 @@ impl Config {
 }
 
 fn print_help() {
+    println!("Offline recovery: wodenbase admin reset-root-password --help");
     println!(
         "Usage: wodenbase [OPTIONS]\n\
          \x20      wodenbase backup <COMMAND> [OPTIONS]\n\

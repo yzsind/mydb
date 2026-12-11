@@ -11,6 +11,7 @@ pub enum DatabaseOpenMode {
     SealBaseline,
     RestoreWorkspace,
     ReadOnlyImage,
+    AdminRecovery,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

@@ -9,6 +9,7 @@ pub(crate) const RELAY: u16 = 4;
 pub(crate) const UNDO_MANIFEST: u16 = 5;
 pub(crate) const ROLE: u16 = 6;
 pub(crate) const CTAS_INTENT: u16 = 7;
+pub(crate) const ADMIN_RECOVERY: u16 = 8;
 fn limit(kind: u16) -> usize {
     // A 1 GiB MySQL row event can expand under JSON byte-array escaping.
     if kind == RELAY || kind == UNDO_MANIFEST {

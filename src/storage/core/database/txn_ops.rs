@@ -2633,6 +2633,10 @@ impl Database {
         Ok(with_baseline(TxnView::historical(snapshot_scn)))
     }
 
+    pub(crate) fn admin_wal_segment_bytes(&self) -> u64 {
+        self.config.wal_segment_bytes
+    }
+
     pub fn undo_segment_bytes(&self) -> u64 {
         self.runtime_config_read().undo_segment_bytes
     }

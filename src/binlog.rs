@@ -1445,6 +1445,18 @@ pub fn config_from_env_defaults() -> BinlogConfig {
 }
 
 pub fn init_global(data_dir: PathBuf, config: BinlogConfig) -> Result<(), QueryError> {
+    init_global_with_retention(data_dir, config, true)
+}
+
+pub(crate) fn init_for_admin(data_dir: PathBuf, config: BinlogConfig) -> Result<(), QueryError> {
+    init_global_with_retention(data_dir, config, false)
+}
+
+fn init_global_with_retention(
+    data_dir: PathBuf,
+    config: BinlogConfig,
+    background: bool,
+) -> Result<(), QueryError> {
     shutdown_retention();
     let mut retention_worker = None;
     let mut config = config.normalize();
@@ -1460,7 +1472,7 @@ pub fn init_global(data_dir: PathBuf, config: BinlogConfig) -> Result<(), QueryE
         // open() restores the durable UUID. Report the same identity that
         // subsequent GTID events actually use.
         config = manager.config.clone();
-        {
+        if background {
             let weak = Arc::downgrade(manager);
             let stop = Arc::new((parking_lot::Mutex::new(false), parking_lot::Condvar::new()));
             let thread_stop = Arc::clone(&stop);

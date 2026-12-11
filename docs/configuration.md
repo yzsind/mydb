@@ -259,6 +259,10 @@ private key paths. On Unix, wodenbase refuses to start if the config file allows
 or other writes; it is recommended to be owned by the service account with mode
 `0600`.
 
+For forgotten administrator credentials, see [root password recovery](password-recovery.md).
+The offline command uses only its explicit data directory and the recovery contract
+persisted there; it does not read this configuration file.
+
 ### Low Disk Space
 
 Disk pressure protection is enabled by default for persistent read-write

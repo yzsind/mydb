@@ -63,7 +63,9 @@ sudo cat /etc/wodenbase/wodenbase.cnf
 
 The password is not printed by the installer. It only initializes new accounts;
 it does not reset an existing database password. The initial `root@localhost`
-account only permits loopback connections.
+account only permits loopback connections. For forgotten credentials, stop the
+service and run the [offline recovery command](password-recovery.md) as the
+`wodenbase` OS user, using the configured data directory.
 
 Existing configuration and data files are preserved; ownership is not changed
 recursively. Repeating installation with the same binary and generated unit is

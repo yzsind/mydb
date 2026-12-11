@@ -8561,3 +8561,6 @@ mod parameterized_update_gate_tests {
         }
     }
 }
+
+// Restricted to the offline command; no general SQL bypass is exposed.
+pub(crate) use dispatch::{check_root_password_recovery_target, recover_root_password};
