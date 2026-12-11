@@ -1581,6 +1581,12 @@ impl Database {
             }
         }
         if result.is_err() && !publication_started {
+            if let Err(err) = &result {
+                crate::util::logging::log_message(format_args!(
+                    "online index build failed before cleanup: {}",
+                    err.message()
+                ));
+            }
             if let Ok(current) = self.table(table_name) {
                 for index in &current.indexes {
                     if index.state == IndexState::Building
@@ -1701,14 +1707,36 @@ impl Database {
                     self.index_path(*id, &index.name)
                 };
                 self.remove_index_cache_entry(*id, &index.name)?;
+                // A failed online build can leave pages for the candidate
+                // index in the buffer pool. Windows refuses to unlink a file
+                // while such a mapping is still open, which used to turn a
+                // recoverable build failure into a database-wide fail-stop.
+                if let Err(err) = self.buffer_pool.discard_pages_for_path(&path) {
+                    crate::util::logging::log_message(format_args!(
+                        "online index cleanup: could not evict buffer pages for {}: {}",
+                        path.display(),
+                        err.message()
+                    ));
+                }
                 if index.is_global() {
                     self.remove_private_global_files(&[self.relative_path(&path)])?;
                 } else {
                     self.delete_logged_file(txn_id_for_ddl(), path.clone())?;
                 }
-                match fs::remove_file(path) {
+                match fs::remove_file(&path) {
                     Ok(()) => {}
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                        // The catalog entry is removed below; an orphaned
+                        // candidate file is preferable to quarantining the
+                        // whole database. It is unreferenced and can be
+                        // removed once the last OS handle is gone.
+                        crate::util::logging::log_message(format_args!(
+                            "online index cleanup: could not remove {} yet: {}; leaving orphan candidate",
+                            path.display(),
+                            err
+                        ));
+                    }
                     Err(err) => return Err(io_err(err)),
                 }
             }
