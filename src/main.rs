@@ -11,6 +11,9 @@ use wodenbase::mysql::server::{
 use wodenbase::startup_config::{self, StartupConfig};
 use wodenbase::util::logging::{log_message, log_startup_debug};
 
+#[cfg(windows)]
+mod windows_service;
+
 // Default fast global allocator. The macOS/system allocator spends ~10% of
 // query-thread CPU in malloc/free on the high-churn OLTP path; mimalloc's
 // per-thread sharded free lists cut that sharply. The `fast-alloc` feature can
@@ -36,13 +39,18 @@ const WB_BANNER: &str = r#"
 "#;
 
 fn main() -> std::io::Result<()> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    #[cfg(windows)]
+    if let Some(result) = windows_service::dispatch(&args) {
+        return result;
+    }
+    run_main(args)
+}
+
+fn run_main(args: Vec<String>) -> std::io::Result<()> {
     let startup_started = Instant::now();
-    let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == "backup") {
-        let Ok(args) = args.map(std::ffi::OsString::into_string).collect() else {
-            eprintln!("wodenbase-backup: arguments must be valid UTF-8");
-            std::process::exit(1);
-        };
+    if args.first().is_some_and(|arg| arg == "backup") {
+        let args = args[1..].to_vec();
         if let Err(err) = wodenbase::backup::cli_main(args) {
             eprintln!("wodenbase-backup: {} ({})", err.message(), err.sql_state());
             if let Some(detail) = err.diagnostic_detail() {
@@ -57,7 +65,7 @@ fn main() -> std::io::Result<()> {
     // Snapshot argv / exe path up front so a later `RESTART` can re-exec
     // the exact same invocation.
     wodenbase::mysql::shutdown::cache_launch_args();
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
+
     if args.first().is_some_and(|arg| arg == "--seal-worker") {
         if args.len() != 4 || args[2] != "--operation" {
             return Err(std::io::Error::other(
@@ -505,6 +513,12 @@ fn print_help() {
          \x20 --slow-sql-ms MS               Legacy slow SQL threshold\n\
          \x20 --ssl-mode auto|disabled       TLS advertisement mode\n\
          \x20 --ssl-cert PATH --ssl-key PATH Configured TLS certificate and key\n\
+         \nWindows service (Windows only):\n\
+         \x20 --install-service               Register this executable as a Windows service\n\
+         \x20 --uninstall-service             Remove the Windows service\n\
+         \x20 --service-name NAME             Service name (default wodenbase)\n\
+         \x20 --service-start                 Start the service after installation\n\
+         \x20 --service                       Internal SCM entry point; do not run manually\n\
          \nMCP server (shared REST HTTP listener):\n\
          \x20 --mcp-enabled ON|OFF           Enable /mcp (default OFF)\n\
          \x20 --mcp-max-inflight N           MCP SQL concurrency (default 16)\n\
