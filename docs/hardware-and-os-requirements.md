@@ -27,7 +27,8 @@ locally. Source-build support does not imply prebuilt packages are available. Se
 | Linux aarch64 | Supported | Source builds and Dockerfile support (`linux/arm64`); no renamed prebuilt package is implied |
 | macOS (Apple Silicon and Intel) | Supported | Development and regression platform; CI runs a compile and release smoke pass on macOS |
 | Windows 11 x64 | Native foreground operation verified | Local NTFS, ordinary account; startup, TLS, SQL, process crash recovery, replication tests, and backup/restore verified |
-| Windows 10 x64 / Windows Server 2016 and later x64 | Expected compatible; not individually verified | Within the toolchain baseline; require compatible runtimes and local NTFS; this is a static compatibility assessment, not native acceptance |
+| Windows Server 2022 x64 | Native release package verified | Standard Evaluation Server Core 20348.587 in QEMU TCG, local NTFS, Visual C++ x64 runtime 14.44.35211.0, and POPCNT exposed; 1.0.9 startup, TLS, SQL, rollback, process crash recovery, indexes, offline WAL backup/restore, and guest reboot persistence passed |
+| Windows 10 x64 / Windows Server 2016, 2019, and 2025 x64 | Expected compatible; not individually verified | Within the toolchain baseline; require compatible runtimes, CPU instructions, and local NTFS; this is a static compatibility assessment, not native acceptance |
 | Docker (`linux/amd64`, `linux/arm64`) | Supported | Local builds use `debian:bookworm-slim`; images are built locally; see [Docker](docker.md) |
 
 ### Linux
@@ -80,7 +81,8 @@ This requirement applies to generated programs, not only to the build machine.
 | 8 / 8.1; Server 2012 / 2012 R2 | Outside the supported toolchain baseline; not supported by this build contract |
 | 10 x64 | Expected compatible, pending native acceptance |
 | 11 x64 | Native foreground operation verified on the tested Windows 11 host |
-| Server 2016 / 2019 / 2022 / 2025 x64 | Expected compatible, pending native acceptance on each version |
+| Server 2022 x64 | The 1.0.9 release package passed native functional checks on Standard Evaluation Server Core 20348.587 in QEMU TCG |
+| Server 2016 / 2019 / 2025 x64 | Expected compatible, pending native acceptance on each version |
 
 An import-table audit of the tested executable found direct imports of
 `WaitOnAddress`, `WakeByAddressAll`, `WakeByAddressSingle`, and
@@ -96,17 +98,24 @@ Install a compatible x64
 when these are absent. Changing Cargo's `rust-version` does not remove these
 binary dependencies or add legacy Windows compatibility.
 
-The verified scope is foreground operation on local NTFS under an ordinary
-account. Windows Service registration/SCM lifecycle is not implemented. Windows
+The Windows x64 1.0.9 release also requires **POPCNT**: its default mimalloc
+allocator's MSVC path executes that instruction without CPU dispatch. When the
+virtual CPU masks POPCNT, even `wodenbase.exe --version` exits with illegal
+instruction status `0xC000001D`. Expose POPCNT in the VM CPU configuration.
+
+The verified scope is normal executable operation on local NTFS: an ordinary
+account on Windows 11 and Administrator/SYSTEM in the Windows Server 2022 VM.
+An external scheduled task supervises the isolated Server Core test instance;
+Windows Service registration/SCM lifecycle is not implemented. Windows
 ARM64, 32-bit Windows, Nano Server, Windows containers, ReFS, SMB, and whole-machine
 power-loss behavior have not been accepted.
 
 ## CPU
 
-- **Architectures**: x86_64 and aarch64. Release binaries target the baseline
-  ISA of each architecture and detect faster vector instructions (for example
-  AVX2 and BMI2 on x86) at runtime, so older CPUs run correctly on scalar
-  fallback paths.
+- **Architectures**: x86_64 and aarch64. Optional vector instructions (for
+  example AVX2 and BMI2 on x86) are selected at runtime. The Windows x64 1.0.9
+  release's default allocator additionally requires POPCNT, as described above;
+  scalar query execution does not remove that startup requirement.
 - **Core count**: there is no minimum, and the engine is parallel — query
   execution workers, the blocking pool, and background maintenance all scale
   with the available CPU count by default. More cores benefit analytical
