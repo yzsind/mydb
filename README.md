@@ -8,7 +8,7 @@
 
 Mixed transactional and analytical workloads, with native AI retrieval.
 
-[English](README.md) · [简体中文](readme_cn.md)
+[Official website](https://wodenbase.com) · [English](README.md) · [简体中文](readme_cn.md)
 
 <p>
   <a href="https://discord.gg/9GQBxkDRr" target="_blank" rel="noopener noreferrer"><img src="assets/community/discord.svg" alt="Join wodenbase on Discord" width="224" height="40"></a>
@@ -35,7 +35,7 @@ Zone Maps, online schema changes, and directly queryable backups reduce the
 work needed to tune access, evolve data structures, and inspect earlier data.
 
 This source checkout builds wodenbase 1.0.9. See the [1.0.9 release notes](docs/release-notes-1.0.9.md).
-Read [current source changes](docs/current-source.md) and the [rename migration checklist](docs/wodenbase-renaming.md#migration-checklist) before using pre-rename configurations or data. The [historical MyDB 1.0.8 release notes](docs/release-notes-1.0.8.md) describe the earlier release.
+For upgrades from MyDB, follow the [migration checklist](docs/wodenbase-renaming.md#migration-checklist) and [current source changes](docs/current-source.md).
 
 | Core advantage | What it gives you |
 | --- | --- |
@@ -48,7 +48,9 @@ and published evidence behind these advantages. The linked references describe
 each capability's supported scope.
 
 ## Performance evaluation
-The following measurements and CI records describe historical MyDB builds; they have not been rerun under the wodenbase name.
+
+Published results below identify the tested MyDB builds from before the wodenbase
+rename. Each report records the build, workload, environment, and measurement scope.
 
 **Over 1 million QPS on 16 CPU cores** — sysbench, November 16, 2026:
 
@@ -137,14 +139,17 @@ leave no partial writes, and recovery preserves consistent data. They use local
 processes and injected network or I/O faults. See the [Jepsen](tests/jepsen/README.md)
 and [fuzz](tests/fuzz/README.md) guides for scope and reproduction.
 
-Counts are a snapshot, not line or branch coverage percentages. Function cases
-are included in the regression suite; fuzz executions are not unique test cases.
-This short fuzz run excluded `sql_execution_differential`, which failed in a
-separate [November 17 scheduled run in the predecessor repository](https://github.com/yzsind/mydb-archive/actions/runs/43998686452).
+Counts describe the cited runs: function cases are included in the regression
+suite, and fuzz counts measure input executions. See the
+[test scope and historical CI records](tests/fuzz/README.md#published-ci-snapshot)
+for coverage boundaries, the excluded differential target, and its separate run.
 
 ## Quick Start
 
-The links below point to historical MyDB 1.0.8 packages with their original binary names and formats. They do not contain this wodenbase checkout. Build wodenbase from source using [Build and connect](#build-and-connect), or package it locally with `scripts/package_release.py`.
+Build wodenbase 1.0.9 using [Build and connect](#build-and-connect), or create a
+local package with `scripts/package_release.py`. Downloads below provide MyDB
+1.0.8, the release preceding the wodenbase rename, with its original executable
+names and storage formats.
 
 Historical downloads: [MyDB 1.0.8 release page](https://github.com/yzsind/wodenbase/releases/tag/v1.0.8).
 
@@ -372,7 +377,7 @@ subset and runnable example.
 - **Explicit quantization**: `WITH (quantization=sq8|sq4|pq|bq)` compresses numeric index payloads, with final re-ranking against visible heap values. The default is `none`; search breadth and re-ranking budgets determine the recall, memory, and latency tradeoff.
 - **Unified SQL**: the optimizer recognizes `ORDER BY distance LIMIT k` and supports parameterized queries; vector writes participate in transaction commit and rollback.
 
-Combined with JSONB, full-text, and structured queries, this supports semantic search, knowledge retrieval, and agent memory. Start with the [vector data and similarity search guide](docs/vector-search.md), then see [vector datatypes and indexes](docs/vector-indexes.md) for options, training, limits, and recovery, and the [vector function reference](docs/function/vector/README.md). The current implementation is HNSW / IVF; disk residency does not imply a complete DiskANN implementation.
+Combined with JSONB, full-text, and structured queries, this supports semantic search, knowledge retrieval, and agent memory. Start with the [vector data and similarity search guide](docs/vector-search.md), then see [vector datatypes and indexes](docs/vector-indexes.md) for HNSW/IVF storage options, training, limits, and recovery, and the [vector function reference](docs/function/vector/README.md).
 
 ### Hybrid retrieval: keyword relevance and semantic similarity
 

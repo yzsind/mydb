@@ -5,8 +5,8 @@
 [Releases](https://github.com/yzsind/wodenbase/releases)
 
 Build this checkout locally and tag the result `wodenbase:local` as shown below.
-Historical images at `ninedata/mydb` use the pre-rename configuration and formats;
-see the [namespace and storage boundary](wodenbase-renaming.md).
+For upgrades from images at `ninedata/mydb`, follow the
+[MyDB namespace and storage migration guide](wodenbase-renaming.md).
 The image enables TLS, `fast-alloc`, and `zstd-compression` by default, and the
 database process runs as the non-root user with UID/GID `10001:10001`. It contains
 the server, `wodenbase-backup`, the native Rust `wodenbase-cli`, a MySQL-compatible SQL

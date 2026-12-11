@@ -1,18 +1,16 @@
 # wodenbase 1.0.9
 
-**wodenbase is the official product name of the database previously released
-as MyDB.** Since MyDB 1.0.0, the project has fixed **more than 1,000 bugs** and
-added **37 new features**. Work across query execution, storage, replication,
-and recovery has substantially improved performance and stability.
-[MyDB 1.0.0 release notes](release-notes-1.0.0.md)
+**wodenbase brings MySQL-compatible SQL, HTAP execution, and native AI retrieval
+together in one database.** Version 1.0.9 introduces the wodenbase product name,
+online graph indexes and transactional graph projections, atomic multi-action
+online `ALTER TABLE`, and ShangMi SQL functions.
 
 Teams can now begin validating wodenbase 1.0.9 as the database for business
 applications using representative data and workloads.
 
-Changes since MyDB 1.0.8 include the new product namespace, online graph
-indexes and transactional graph projections, atomic multi-action online
-`ALTER TABLE`, and ShangMi SQL functions. The MySQL compatibility baseline is
-**8.0.46**. [MyDB 1.0.8 release notes](release-notes-1.0.8.md)
+The MySQL compatibility baseline is **8.0.46**. wodenbase is the official
+product name of the database previously released as MyDB. See the
+[MyDB 1.0.8 release notes](release-notes-1.0.8.md) for the preceding release.
 
 ## Moving from MyDB 1.0.8
 

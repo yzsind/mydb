@@ -35,7 +35,7 @@ store.
 | --- | --- |
 | Native `VECTOR` with FLOAT32, FLOAT16, BFLOAT16, INT8, and BINARY | Choose a representation for the precision and storage needs of the application |
 | Exact nearest-neighbor search plus HNSW and IVF | Select between exact results and approximate search, with tunable recall and cost |
-| SQ8, SQ4, PQ, and BQ index quantization for numeric vectors | Explore compressed index representations for larger vector collections |
+| SQ8, SQ4, PQ, and BQ index quantization for numeric vectors | Reduce numeric vector index payload size with explicit quantization choices |
 | Full-text search with BM25, boolean mode, and ngram | Retrieve by keywords as well as semantic similarity |
 | SQL RRF and weighted RRF | Combine independently ranked retrieval branches and inspect their score contributions |
 | `AI_GENERATE` and `AI_EMBED` | Call external generation and embedding services from SQL; embeddings return a native vector |
@@ -117,9 +117,10 @@ PITR described under [HTAP mixed workloads](#htap-mixed-workloads).
 
 ### Published vector-search evidence
 
-The November 24, 2026 Cohere HNSW benchmark compares one million
-768-dimensional FLOAT32 vectors with cosine Top-100 retrieval and wodenbase
-query-candidate memoization disabled. At 16 clients, wodenbase delivered
+The November 24, 2026 Cohere HNSW benchmark measured a MyDB build before the
+wodenbase rename, using one million 768-dimensional FLOAT32 vectors with
+cosine Top-100 retrieval and query-candidate memoization disabled.
+At 16 clients, that build delivered
 **5,121 vs 2,142 queries/s (2.39x)** under a 32 GiB database memory
 limit, and **458 vs 139 queries/s (3.29x)** under a 2 GiB limit,
 compared with PostgreSQL 18.6 and pgvector 0.8.7.
@@ -127,8 +128,8 @@ compared with PostgreSQL 18.6 and pgvector 0.8.7.
 Recall@100 was 94.741% vs 94.395% at 32 GiB and
 95.331% vs 94.341% at 2 GiB. Both engines used the same
 16-vCPU host, `m=16`, `ef_construction=64`, effective `ef_search=200`, and
-durable commits. wodenbase uses auxiliary 8-bit navigation codes with exact candidate
-rescoring. See the [Cohere 1M benchmark](vector-cohere-1m-hnsw-benchmark-2026-11-24.md) for build times,
+durable commits. The tested MyDB build used auxiliary 8-bit navigation codes
+with exact candidate rescoring. See the [Cohere 1M benchmark](vector-cohere-1m-hnsw-benchmark-2026-11-24.md) for build times,
 latency, measurement details, and per-round results.
 
 ## HTAP mixed workloads
@@ -215,11 +216,11 @@ See [Time Travel Queries](mysql80-compatibility.md#time-travel-queries),
 
 ### Published workload measurements
 
-Published experiments show measured advantages on individual workloads;
-they do not measure a concurrent HTAP workload. The following historical MyDB
-1.0.5 comparisons were measured on December 1, 2026, on the same 16-vCPU host,
-with 10 GiB per-database cgroup memory limits and synchronous durable commits.
-They have not been rerun under the wodenbase name.
+Published benchmarks measure transactional, analytical, and import workloads
+individually. The comparisons below use MyDB 1.0.5, before the wodenbase rename,
+measured on December 1, 2026, on the same 16-vCPU host, with 10 GiB per-database
+cgroup memory limits and synchronous durable commits. Concurrent HTAP performance
+requires a separate mixed-workload evaluation.
 
 | Workload | MyDB 1.0.5 | MySQL 8.0.46 | Measured advantage |
 | --- | ---: | ---: | ---: |
