@@ -65,7 +65,8 @@ fn install(args: &[String]) -> io::Result<()> {
     }
 
     let name_w = wide(&name);
-    let display_w = wide(DEFAULT_DISPLAY_NAME);
+    let display = format!("{DEFAULT_DISPLAY_NAME} ({name})");
+    let display_w = wide(&display);
     let command_w = wide(&service_command);
     let service = unsafe {
         CreateServiceW(
