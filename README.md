@@ -144,17 +144,16 @@ separate [November 17 scheduled run in the predecessor repository](https://githu
 
 ## Quick Start
 
-The links below point to historical MyDB 1.0.8 packages with their original binary names and formats. They do not contain this wodenbase checkout. Build wodenbase from source using [Build and connect](#build-and-connect), or package it locally with `scripts/package_release.py`.
+Download [wodenbase 1.0.9](https://github.com/yzsind/wodenbase/releases/tag/v1.0.9). Each package includes `wodenbase`, `wodenbase-cli`, `wodenbase-backup`, and license materials; Linux packages also include the systemd installer. Verify downloads with `SHA256SUMS`.
 
-Historical downloads: [MyDB 1.0.8 release page](https://github.com/yzsind/wodenbase/releases/tag/v1.0.8).
-
-| Platform or file | GitHub | Fast download in China |
+| Platform | GitHub | China download acceleration |
 | --- | --- | --- |
-| macOS Apple Silicon | [tar.gz](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-macos-arm64.tar.gz) |
-| Linux x86_64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-x86_64.tar.gz) |
-| Linux ARM64 (glibc 2.17+) | [tar.gz](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) | [tar.gz](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-linux-arm64.tar.gz) |
-| Windows x64 | [zip](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/mydb-1.0.8-windows-x86_64.zip) | [zip](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/mydb-1.0.8-windows-x86_64.zip) |
-| SHA-256 checksums | [SHA256SUMS](https://github.com/yzsind/wodenbase/releases/download/v1.0.8/SHA256SUMS) | [SHA256SUMS](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.8/SHA256SUMS) |
+| macOS Apple Silicon | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.9/wodenbase-1.0.9-macos-arm64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.9/wodenbase-1.0.9-macos-arm64.tar.gz) |
+| Linux x86_64 (glibc 2.17+) | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.9/wodenbase-1.0.9-linux-x86_64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.9/wodenbase-1.0.9-linux-x86_64.tar.gz) |
+| Linux ARM64 (glibc 2.17+) | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.9/wodenbase-1.0.9-linux-arm64.tar.gz) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.9/wodenbase-1.0.9-linux-arm64.tar.gz) |
+| Windows x64 | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.9/wodenbase-1.0.9-windows-x86_64.zip) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.9/wodenbase-1.0.9-windows-x86_64.zip) |
+| Build information | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.9/wodenbase-1.0.9-build-info.json) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.9/wodenbase-1.0.9-build-info.json) |
+| SHA-256 checksums | [Download](https://github.com/yzsind/wodenbase/releases/download/v1.0.9/SHA256SUMS) | [Download](https://yzsind-mydb.oss-cn-hangzhou.aliyuncs.com/release/v1.0.9/SHA256SUMS) |
 
 ### Run a locally built wodenbase binary
 
