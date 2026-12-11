@@ -35,7 +35,7 @@ Zone Maps, online schema changes, and directly queryable backups reduce the
 work needed to tune access, evolve data structures, and inspect earlier data.
 
 This source checkout builds wodenbase 1.0.9. See the [1.0.9 release notes](docs/release-notes-1.0.9.md).
-Read [current source changes](docs/current-source.md) and the [rename migration checklist](docs/wodenbase-renaming.md#migration-checklist) before using pre-rename configurations or data. The [historical MyDB 1.0.8 release notes](docs/release-notes-1.0.8.md) describe the earlier release.
+Read [current source changes](docs/current-source.md) and the [rename migration checklist](docs/wodenbase-renaming.md#migration-checklist) before using pre-rename configurations or data. The [historical 1.0.8 release notes](docs/release-notes-1.0.8.md) describe the earlier release.
 
 | Core advantage | What it gives you |
 | --- | --- |
@@ -48,15 +48,16 @@ and published evidence behind these advantages. The linked references describe
 each capability's supported scope.
 
 ## Performance evaluation
-The following measurements and CI records describe historical MyDB builds; they have not been rerun under the wodenbase name.
+Product labels below use the current wodenbase name. The measurements and CI records
+describe historical builds from before the rename; they have not been rerun for 1.0.9.
 
 **Over 1 million QPS on 16 CPU cores** — sysbench, November 16, 2026:
 
-| Workload | MyDB QPS | P95 latency |
+| Workload | wodenbase QPS | P95 latency |
 | --- | ---: | ---: |
 | `oltp_point_select` | **1,327,407.37** | **0.55 ms** |
 
-The November 16, 2026 MyDB snapshot ran on a 16-core CPU VM, with 100M rows
+The November 16, 2026 wodenbase snapshot ran on a 16-core CPU VM, with 100M rows
 across 10 tables, 300 client threads on a separate host over the private network, and one
 300-second run using sysbench's `special` access distribution. No errors or
 reconnects were recorded. See the [full benchmark report](docs/sysbench-100m-300clients-2026-11-16.md)
@@ -72,15 +73,15 @@ filtering pattern. Serial, parallel, and vectorized scans retain final
 predicate checks; missing or untrusted summaries fall back to a regular scan.
 
 On **15 million TPC-H SF=10 orders**, with no user-created indexes in either
-database, MyDB 1.0.3 and MySQL 8.0.46 produced these lookup results:
+database, wodenbase 1.0.3 and MySQL 8.0.46 produced these lookup results:
 
-| Lookup | MyDB median (ms) | MySQL median (ms) | Speedup |
+| Lookup | wodenbase median (ms) | MySQL median (ms) | Speedup |
 | --- | ---: | ---: | ---: |
 | Order ID (ordered column) | **1.206** | 7,577.824 | **6,281.8x** |
 | Customer ID (scattered column) | **32.466** | 7,678.232 | **236.5x** |
 
 Single-threaded, warm-cache medians cover five random values with three
-executions per value; speedup is MySQL time / MyDB time. See the
+executions per value; speedup is MySQL time / wodenbase time. See the
 [no-index lookup benchmark](docs/zone-map-no-index-benchmark.md) for the schema,
 SQL, scanned pages, disk space, and full test conditions.
 
@@ -88,9 +89,9 @@ The benefit depends on data layout and selectivity. See the
 [feature overview](docs/feature-overview.md) for the mechanism and fallbacks.
 
 
-**MyDB 1.0.5 vs. MySQL 8.0.46 · December 1, 2026**
+**wodenbase 1.0.5 vs. MySQL 8.0.46 · December 1, 2026**
 
-| Workload | MyDB | MySQL | Throughput ratio or speedup |
+| Workload | wodenbase | MySQL | Throughput ratio or speedup |
 | --- | --- | --- | --- |
 | Point queries · 100M rows, 20 clients | 362,229 queries/s | 209,711 queries/s | **1.73x throughput** |
 | Read-only transactions · 100M rows, 20 clients | 15,422 transactions/s | 7,951 transactions/s | **1.94x throughput** |
@@ -106,9 +107,9 @@ results, per-query timings, and test conditions, see the
 [detailed comparison](docs/performance-comparison.md).
 
 **Cohere 1M HNSW**, November 24, 2026: 768-dimensional FLOAT32 cosine Top-100,
-with MyDB query-candidate memoization disabled.
+with wodenbase query-candidate memoization disabled.
 
-| Database memory limit | MyDB, 16 clients | PostgreSQL 18.6 + pgvector 0.8.7 | MyDB throughput |
+| Database memory limit | wodenbase, 16 clients | PostgreSQL 18.6 + pgvector 0.8.7 | wodenbase throughput |
 | --- | ---: | ---: | ---: |
 | 32 GiB | 5,121 queries/s | 2,142 queries/s | **2.39x** |
 | 2 GiB | 458 queries/s | 139 queries/s | **3.29x** |
@@ -161,7 +162,6 @@ Build this checkout or extract a newly built wodenbase package, then open a term
 directory containing the executable. On macOS or Linux, start it with:
 
 ```bash
-chmod +x ./wodenbase
 ./wodenbase --data-dir ./data
 ```
 
@@ -232,7 +232,7 @@ git clone https://github.com/yzsind/wodenbase.git wodenbase
 cd wodenbase
 cargo build --release --locked --bin wodenbase
 
-WB_DATA_DIR=/tmp/mydb/data \
+WB_DATA_DIR=/tmp/wodenbase/data \
   ./target/release/wodenbase --port 8738
 ```
 
