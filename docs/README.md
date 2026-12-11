@@ -82,6 +82,7 @@ retain their original scope and measurements.
 | --- | --- |
 | [Recycle Bin](recycle-bin.md) | Retained DROP/TRUNCATE tables, read-only queries, restore and reclamation |
 | [Backup and Recovery](backup-and-recovery.md) | Physical backups, WAL archiving, PITR, verification, and retention |
+| [Root Password Recovery](password-recovery.md) | Offline password reset, local ownership, durability, and replication restrictions |
 | [Native Replication](native-replication.md) | Physical replication, role switching, and operations |
 | [MVCC and Locking](mvcc-and-locking.md) | Isolation, locking reads, deadlocks, savepoints, and concurrency diagnostics |
 | [Row-Level Security](row-level-security.md) | Policies, privileges, connection pools, and enforcement boundaries |
