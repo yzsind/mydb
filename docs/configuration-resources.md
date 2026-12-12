@@ -58,7 +58,7 @@ OS crash or power loss because it does not require a WAL fsync. Frames at least
 as large as the threshold
 bypass the buffer. Memory durability mode does not enable WAL persistence.
 `SET GLOBAL` changes the running instance; use startup configuration to retain
-the choice after restart. The compatibility stub `innodb_log_buffer_size` does
+the choice after restart. The compatibility variable `innodb_log_buffer_size` does
 not control this buffer.
 
 

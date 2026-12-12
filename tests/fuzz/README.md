@@ -59,6 +59,26 @@ The local `fuzz-jepsen-coverage-plan-2026-11-15.md` records each target's
 oracle, limits, missing stateful tests and acceptance criteria, together with
 the Jepsen fault matrix; it is not distributed with a clean checkout.
 
+## Published CI snapshot
+
+The project READMEs cite the November 17, 2026 main and Safety CI runs at
+commit `1316cbf40cad563a3c3da0c86cfa3233e820cebf`, before the wodenbase rename:
+
+- [Main CI](https://github.com/yzsind/wodenbase/actions/runs/44028187611):
+  12,077 regression tests passed across three partitions. Function cases are
+  included in that total.
+- [Safety CI](https://github.com/yzsind/wodenbase/actions/runs/44028187290):
+  1,065,432 fuzz input executions across 14 selected targets, all of which
+  passed; that build declared 15 targets.
+- The selected fuzz run excluded `sql_execution_differential`. That target
+  failed in a separate [November 17 scheduled run](https://github.com/yzsind/mydb-archive/actions/runs/43998686452)
+  in the predecessor repository. These records do not establish the finding's
+  resolution in later builds.
+
+These counts describe the identified runs, not line or branch coverage.
+Fuzz input executions are not counts of distinct test cases. Use the current
+manifest and the commands above to evaluate another build.
+
 ## SQL parser targets
 
 `sql_parser` exercises statement, batch and expression entry points and then

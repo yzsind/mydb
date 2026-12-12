@@ -12,33 +12,31 @@ wodenbase itself is available in [`feature-overview.md`](feature-overview.md).
 
 ## Conventions in This Document
 
-wodenbase describes every capability with a unified rubric so that readers can
-judge "is it usable, is it identical to MySQL, and can its physical effects be
-relied upon":
+wodenbase describes each capability's supported behavior, differences from
+MySQL, and physical effects with the following markers:
 
 | Marker | Meaning |
 |---|---|
-| **✅ Compatible** | The feature is genuinely implemented and the main observable semantics align with MySQL 8.0.46 |
+| **✅ Compatible** | The main observable semantics align with MySQL 8.0.46 within the documented scope |
 | **◑ Partially compatible** | Core capabilities work, but semantic, scope, performance, or operational differences explicitly listed in this document exist |
 | **△ Metadata compatible** | Parsed, persisted, or echoed for migration/tool compatibility without the corresponding physical effect. The compatibility contract requires a warning. The replication section lists current exceptions. |
 | **➕ wodenbase extension** | Capabilities offered by wodenbase in addition to what MySQL 8.0.46 provides |
 | **❌ Not supported** | Returns a clear error (usually 1235/1064/1231); never a silent no-op |
 
-> Compatibility markers describe supported behavior and known boundaries;
-> they are not a certification of passing the full official MySQL test suite.
-> A registered function name or system table does not imply that every
-> parameter form and producer is fully implemented.
-> Unsupported SQL/protocol must return a clear error; the metadata-compatibility
-> and pure-hint exceptions must remain diagnosable.
+> Compatibility markers apply to the forms and runtime data sources documented
+> in each section. They describe behavior, not official MySQL test-suite
+> certification. Unsupported SQL and protocols return explicit errors;
+> metadata options and hints follow their documented diagnostic rules.
 
 Errors and diagnostics use **MySQL 8.0.46** as the fixed baseline. See
 [Error Codes and Diagnostics](error-codes.md) for the complete
 errno/symbol/SQLSTATE catalog, the WB reserved ranges, `SIGNAL/RESIGNAL`
 rules, and the catalog refresh process.
 
-The wodenbase database core is implemented in Rust (2021 edition, `tokio`). Its
-goal is compatibility with MySQL clients and common SQL, not a byte-for-byte
-replica of InnoDB, the plugin ABI, or the complete MySQL operations ecosystem.
+The wodenbase database core is implemented in Rust (2021 edition, `tokio`).
+It combines MySQL client and common SQL compatibility with native storage,
+locking, and operations. The sections below identify the supported interfaces
+and differences from InnoDB and the MySQL ecosystem.
 
 ### Overall Conclusions
 
@@ -1225,7 +1223,7 @@ the independent MySQL row-event receiver, not native physical apply.
 **◑** `sync_binlog` / `max_binlog_size` / `log_replica_updates` are writable at runtime.
 `sync_binlog=N` counts commit groups and `max_binlog_size` controls transaction-boundary
 rotation. `max_binlog_cache_size`, `max_binlog_stmt_cache_size`, and `expire_logs_days`
-are read-only rather than writable stubs. `binlog_format` / `binlog_row_image` /
+are read-only compatibility variables. `binlog_format` / `binlog_row_image` /
 `binlog_row_metadata` and friends are
 boundary-validated (supported values are idempotent, others report 1231).
 
@@ -1333,7 +1331,10 @@ Current format versions are listed in
 The current WAL uses generic PageDelta records. Physical backups, checkpoints,
 and native replication cover Zone Map pages.
 
-> wodenbase **keeps no legacy dev storage compatibility paths**. Version mismatch → use a new `WB_DATA_DIR` or rebuild. See [Data Directory, Persistence, and Recovery](storage-format.md) for file roles and recovery boundaries.
+> Physical formats are version-checked at startup. Incompatible development
+> formats require logical migration into a fresh `WB_DATA_DIR`; see
+> [Changing Versions](changing-versions.md). File roles and recovery boundaries
+> are described in [Data Directory, Persistence, and Recovery](storage-format.md).
 
 ### Time Travel Queries
 
@@ -1361,7 +1362,10 @@ for examples and operational boundaries.
 Privilege checks cover DML, view and event definers, trigger pseudo-rows,
 columns read by DML, role revocation, and object DDL and maintenance operations.
 Cached plans do not bypass the current account's privileges.
-The support markers in this section do not mean the privilege system has passed full production security acceptance.
+This section documents authorization behavior within the compatibility scope
+defined above. For account, TLS, credential, and network configuration, follow
+the [security deployment guide](security-deployment.md) and validate the
+deployment against the application's security requirements.
 
 - Static + dynamic privileges (`SHOW PRIVILEGES` exposes the full set, ~60+ rows).
 - **Roles**: `CREATE ROLE`, `GRANT`/`REVOKE` (requires `ROLE_ADMIN` or `WITH ADMIN OPTION`, otherwise 3523), `SET ROLE ALL EXCEPT`, `SET DEFAULT ROLE`, `mandatory_roles`, `activate_all_roles_on_login`. The role closure is reflected in `SHOW GRANTS`.

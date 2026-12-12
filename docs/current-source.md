@@ -1,10 +1,10 @@
 # Current Source Changes
 
-The wodenbase namespace is incompatible with pre-rename MyDB physical data and backups; use a fresh directory and repository. See [the namespace boundary](wodenbase-renaming.md).
-
 This checkout builds wodenbase `1.0.9`. See the [1.0.9 release notes](release-notes-1.0.9.md).
-A product version string alone does not identify compatible physical formats.
-For a downloaded package, use the documentation at its matching Git tag.
+For upgrades from MyDB, use logical migration into a fresh data directory and
+backup repository; see the [migration guide](wodenbase-renaming.md). Physical
+compatibility is determined by the format versions below. For a downloaded
+package, use the documentation at its matching Git tag.
 
 ## Physical compatibility
 
