@@ -5787,6 +5787,27 @@ fn build_synthetic_escape_table(schema: &InputSchema) -> Arc<TableSchema> {
             continue;
         }
         column.data_type = match schema.columns[index].column_type {
+            // The protocol BLOB tag also represents TEXT. The legacy escape
+            // must preserve its character domain, including nested UPPER/CAST
+            // and CASE comparisons, rather than rebinding it as VARBINARY.
+            ColumnType::Blob
+                if schema.columns[index]
+                    .collation_id
+                    .is_some_and(|id| id != crate::charset::BINARY_COLLATION_ID)
+                    && matches!(
+                        schema.bound_types[index].kind,
+                        crate::engine::expr_type::ExprTypeKind::String {
+                            kind: crate::engine::expr_type::StringKind::Text
+                                | crate::engine::expr_type::StringKind::Character
+                        }
+                    ) =>
+            {
+                crate::storage::DataTypeKind::Text {
+                    max_len: schema.bound_types[index]
+                        .max_octets
+                        .unwrap_or(crate::storage::schema::DEFAULT_LOB_MAX),
+                }
+            }
             ColumnType::Blob if schema.bound_types[index].json_opaque_type == Some(254) => {
                 crate::storage::DataTypeKind::Binary {
                     len: schema.bound_types[index]

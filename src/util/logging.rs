@@ -1,3 +1,5 @@
+pub(crate) mod statement_limit;
+
 use crate::util::thread_spawn as thread;
 use std::fmt;
 use std::io::Write;

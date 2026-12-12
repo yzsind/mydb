@@ -1426,41 +1426,35 @@ impl<'a> LoadDataParser<'a> {
         let mut line_starting_by = String::new();
 
         if self.try_keyword("FIELDS") || self.try_keyword("COLUMNS") {
-            self.skip_ws();
-            if self.try_keyword("TERMINATED") {
+            let mut seen = [false; 3];
+            loop {
+                self.skip_ws();
+                let option = if self.try_keyword("TERMINATED") {
+                    0
+                } else if self.try_keyword("OPTIONALLY") {
+                    self.skip_ws();
+                    self.expect_keyword("ENCLOSED")?;
+                    field_optionally_enclosed = true;
+                    1
+                } else if self.try_keyword("ENCLOSED") {
+                    1
+                } else if self.try_keyword("ESCAPED") {
+                    2
+                } else {
+                    break;
+                };
+                if std::mem::replace(&mut seen[option], true) {
+                    return Err("duplicate FIELDS option".to_string());
+                }
                 self.skip_ws();
                 self.expect_keyword("BY")?;
                 self.skip_ws();
-                field_terminated_by = self.parse_string_literal()?;
-                self.skip_ws();
-            }
-            if self.try_keyword("OPTIONALLY") {
-                self.skip_ws();
-                self.expect_keyword("ENCLOSED")?;
-                self.skip_ws();
-                self.expect_keyword("BY")?;
-                self.skip_ws();
-                let s = self.parse_string_literal()?;
-                // G10 — `ENCLOSED BY ''` means no enclosure char.
-                field_enclosed_by = load_single_character(&s)?;
-                field_optionally_enclosed = true;
-                self.skip_ws();
-            } else if self.try_keyword("ENCLOSED") {
-                self.skip_ws();
-                self.expect_keyword("BY")?;
-                self.skip_ws();
-                let s = self.parse_string_literal()?;
-                field_enclosed_by = load_single_character(&s)?;
-                self.skip_ws();
-            }
-            if self.try_keyword("ESCAPED") {
-                self.skip_ws();
-                self.expect_keyword("BY")?;
-                self.skip_ws();
-                let s = self.parse_string_literal()?;
-                // Empty string → escape processing disabled (None).
-                field_escaped_by = load_single_character(&s)?;
-                self.skip_ws();
+                let value = self.parse_string_literal()?;
+                match option {
+                    0 => field_terminated_by = value,
+                    1 => field_enclosed_by = load_single_character(&value)?,
+                    _ => field_escaped_by = load_single_character(&value)?,
+                }
             }
         }
 

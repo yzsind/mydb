@@ -279,59 +279,49 @@ fn strip_select_into_file(
         && (word_is(index, "FIELDS") || word_is(index, "COLUMNS"))
     {
         index += 1;
-        if word_is(index, "TERMINATED") {
+        let mut seen = [false; 3];
+        loop {
+            let option = if word_is(index, "TERMINATED") {
+                0
+            } else if word_is(index, "OPTIONALLY") {
+                if !word_is(index + 1, "ENCLOSED") {
+                    return Err(syntax_error(
+                        index + 1,
+                        "expected ENCLOSED after OPTIONALLY",
+                    ));
+                }
+                field_optionally_enclosed = true;
+                index += 1;
+                1
+            } else if word_is(index, "ENCLOSED") {
+                1
+            } else if word_is(index, "ESCAPED") {
+                2
+            } else {
+                break;
+            };
+            if std::mem::replace(&mut seen[option], true) {
+                return Err(syntax_error(index, "duplicate FIELDS option"));
+            }
             if !word_is(index + 1, "BY") {
-                return Err(syntax_error(index + 1, "expected BY after TERMINATED"));
+                return Err(syntax_error(index + 1, "expected BY after FIELDS option"));
             }
-            field_terminated_by = decode_string(index + 2)?;
-            index += 3;
-        }
-        if word_is(index, "OPTIONALLY") {
-            if !word_is(index + 1, "ENCLOSED") || !word_is(index + 2, "BY") {
-                return Err(syntax_error(
-                    index,
-                    "expected OPTIONALLY ENCLOSED BY string",
-                ));
-            }
-            let enclosure = decode_string(index + 3)?;
-            if enclosure.chars().count() > 1 {
-                return Err(syntax_error(
-                    index + 3,
-                    "ENCLOSED BY must be empty or a single character",
-                ));
-            }
-            field_enclosed_by = enclosure.chars().next();
-            field_optionally_enclosed = true;
-            index += 4;
-        } else if word_is(index, "ENCLOSED") {
-            if !word_is(index + 1, "BY") {
-                return Err(syntax_error(index + 1, "expected BY after ENCLOSED"));
-            }
-            let enclosure = decode_string(index + 2)?;
-            if enclosure.chars().count() > 1 {
+            let value = decode_string(index + 2)?;
+            if option != 0 && value.chars().count() > 1 {
                 return Err(syntax_error(
                     index + 2,
-                    "ENCLOSED BY must be empty or a single character",
+                    "ENCLOSED BY / ESCAPED BY must be empty or a single character",
                 ));
             }
-            field_enclosed_by = enclosure.chars().next();
-            index += 3;
-        }
-        if word_is(index, "ESCAPED") {
-            if !word_is(index + 1, "BY") {
-                return Err(syntax_error(index + 1, "expected BY after ESCAPED"));
+            match option {
+                0 => field_terminated_by = value,
+                1 => field_enclosed_by = value.chars().next(),
+                _ => field_escaped_by = value.chars().next(),
             }
-            let escape = decode_string(index + 2)?;
-            if escape.chars().count() > 1 {
-                return Err(syntax_error(
-                    index + 2,
-                    "ESCAPED BY must be empty or a single character",
-                ));
-            }
-            field_escaped_by = escape.chars().next();
             index += 3;
         }
     }
+
     if kind == SelectIntoFileKind::Outfile && word_is(index, "LINES") {
         index += 1;
         if word_is(index, "STARTING") {

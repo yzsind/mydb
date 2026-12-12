@@ -150,7 +150,11 @@ dimension at execution.
 The query's metric and dimension must match the index. The optimizer may
 choose exact scanning for small tables or selective predicates. Use
 `EXPLAIN` to check the actual path and `NO_VECTOR_INDEX` to compare with
-exact results.
+exact results. Filtered IVF Top-K queries without materialized column statistics
+use an exact path until statistics become available, unless an explicit
+`IVF_NPROBE` query hint or `wb_hnsw_brute_threshold=0` opts into ANN. A newly created empty table's
+statistics timestamp alone does not establish filter selectivity. `ANALYZE TABLE`
+can supply the column statistics used for subsequent cost decisions.
 
 Search effort resolves in this order: query hint (`HNSW_EF` or `IVF_NPROBE`),
 explicit session setting, index `ef_search` or `nprobe`, then the session

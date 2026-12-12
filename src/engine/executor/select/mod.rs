@@ -5018,9 +5018,13 @@ fn validate_prepared_dml_names(
     if let Some(assignments) = assignments {
         for assignment in assignments {
             let target = match &assignment.table_qualifier {
-                Some(qualifier) => {
-                    Expr::CompoundIdentifier(vec![qualifier.clone(), assignment.column.clone()])
-                }
+                Some(qualifier) => Expr::CompoundIdentifier(
+                    qualifier
+                        .split('.')
+                        .map(str::to_owned)
+                        .chain(std::iter::once(assignment.column.clone()))
+                        .collect(),
+                ),
                 None => Expr::Identifier(assignment.column.clone()),
             };
             projection.push(SelectItem::Expr {
