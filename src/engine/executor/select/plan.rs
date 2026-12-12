@@ -1131,6 +1131,14 @@ pub(crate) fn execute_compiled_select(
     // uses the same MVCC/storage primitives, so this changes only the
     // execution envelope, not the chosen access path or SQL semantics.
     if !force_batch {
+        if let CompiledOperator::ProjectedPointJoin(join) = operator {
+            if !super::analyze_stats::is_recording()
+                && crate::engine::api::shared_result_metadata_allowed()
+                && join.matches_presentation(stmt, &compiled.semantic_select)
+            {
+                return join.execute(db, txn, stmt);
+            }
+        }
         if let CompiledOperator::ProjectedUniquePointLookup(operator) = operator {
             if !super::analyze_stats::is_recording()
                 && crate::engine::api::shared_result_metadata_allowed()

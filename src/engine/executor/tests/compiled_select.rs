@@ -2228,3 +2228,145 @@ fn scalar_point_numeric_boundaries_match_apply_oracle() {
         }
     }
 }
+
+#[test]
+fn prepared_unique_pair_projects_and_rebinds_under_mvcc() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open_test_engine(dir.path());
+    engine.execute("CREATE TABLE catalog_pair (region INT, id INT, note VARCHAR(64), amount DECIMAL(8,2), PRIMARY KEY (region,id))").unwrap();
+    engine
+        .execute("CREATE TABLE regions_pair (code INT PRIMARY KEY, label VARCHAR(30))")
+        .unwrap();
+    engine
+        .execute("INSERT INTO catalog_pair VALUES (1,1,'x',1.50),(2,1,NULL,3.50),(3,2,'z',NULL)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO regions_pair VALUES (1,'north'),(2,'south')")
+        .unwrap();
+    let sql = "SELECT a.amount, b.label AS title, a.note, b.label FROM catalog_pair a JOIN regions_pair b ON b.code=a.region WHERE a.region=? AND a.id=?";
+    let mut session = SessionContext::default();
+    let parsed = engine.prepare_cached(&mut session, sql, 2).unwrap();
+    let mut state = PreparedSelectMemoState::default();
+    let mut writer = SessionContext::default();
+    engine.execute_with_session(&mut writer, "BEGIN").unwrap();
+    engine
+        .execute_with_session(&mut writer, "UPDATE regions_pair SET code=4 WHERE code=1")
+        .unwrap();
+    for params in [
+        [Value::Int(1), Value::Int(1)],
+        [Value::Int(2), Value::Int(1)],
+        [Value::Int(3), Value::Int(2)],
+        [Value::Int(2), Value::Int(3)],
+        [Value::Null, Value::Int(1)],
+        [Value::Int(1), Value::Int(1)],
+    ] {
+        let actual = crate::engine::api::with_shared_result_metadata(|| {
+            compiled(&engine, &mut session, &mut state, &parsed, sql, &params)
+                .unwrap()
+                .unwrap()
+        });
+        if params == [Value::Int(1), Value::Int(1)] {
+            assert!(matches!(actual, QueryResponse::SharedResultSet(_)));
+        }
+        let expected = legacy(&engine, &mut session, &parsed, sql, &params).unwrap();
+        let (QueryResponse::ResultSet(actual), QueryResponse::ResultSet(expected)) =
+            (actual.materialize().unwrap(), expected)
+        else {
+            panic!("expected two result sets");
+        };
+        assert_eq!(actual.rows, expected.rows);
+        assert_eq!(actual.columns, expected.columns);
+        if params == [Value::Int(1), Value::Int(1)] {
+            assert_eq!(actual.rows.len(), 1);
+            assert_eq!(crate::types::value_str(&actual.rows[0][1]), Some("north"));
+            assert_eq!(actual.rows[0][3], actual.rows[0][1]);
+        }
+    }
+    let PreparedSelectMemoState::Ready(ref mut ready) = state else {
+        panic!("missing join memo")
+    };
+    // Match the protocol boundary after the previous command's response.
+    session.workload_spare = session.workload.take();
+    let mut permit = None;
+    let direct = {
+        let _catalog = engine.db.catalog_admission().try_read().unwrap();
+        crate::engine::api::with_shared_result_metadata(|| {
+            engine.try_execute_prepared_select_inline(
+                &mut session,
+                ready,
+                &parsed,
+                sql,
+                &[Value::Int(1), Value::Int(1)],
+                &mut permit,
+            )
+        })
+        .expect("bounded join should run under immediate admission")
+        .unwrap()
+    };
+    assert!(matches!(direct, QueryResponse::SharedResultSet(_)));
+    assert_eq!(rows_of(direct).len(), 1);
+    drop(permit);
+    engine
+        .execute_with_session(&mut writer, "ROLLBACK")
+        .unwrap();
+    let PreparedSelectMemoState::Ready(memo) = state else {
+        panic!("expected a cached plan");
+    };
+    assert!(
+        matches!(
+            memo.compiled.executable.as_ref(),
+            crate::engine::cache::CompiledOperator::ProjectedPointJoin(_)
+        ),
+        "expected compiled point join, got {:?}",
+        memo.compiled.executable
+    );
+}
+
+#[test]
+fn prepared_unique_pair_rechecks_join_keys_and_declines_residuals() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE single_l (id INT PRIMARY KEY, k INT, v INT)")
+        .unwrap();
+    engine
+        .execute("CREATE TABLE single_r (id INT PRIMARY KEY, k INT, v INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO single_l VALUES (1,2,10),(2,4,20),(3,NULL,30)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO single_r VALUES (1,2,11),(2,7,21),(3,NULL,31)")
+        .unwrap();
+    let mut session = SessionContext::default();
+    for (on, eligible) in [
+        ("l.k=r.k", true),
+        ("l.k=r.k AND l.v>r.v", false),
+        ("l.k<=>r.k", false),
+    ] {
+        let sql = format!("SELECT /*+ HASH_JOIN(l, r) */ l.v AS val, r.v FROM single_l l JOIN single_r r ON {on} WHERE l.id=? AND r.id=?");
+        let parsed = engine.prepare_cached(&mut session, &sql, 2).unwrap();
+        let mut state = PreparedSelectMemoState::default();
+        for id in 1..=3 {
+            let params = [Value::Int(id), Value::Int(id)];
+            let result = crate::engine::api::with_shared_result_metadata(|| {
+                compiled(&engine, &mut session, &mut state, &parsed, &sql, &params)
+                    .unwrap()
+                    .unwrap()
+            });
+            let expected = legacy(&engine, &mut session, &parsed, &sql, &params).unwrap();
+            assert_eq!(rows_of(result), rows_of(expected), "{on} id={id}");
+            let PreparedSelectMemoState::Ready(ref memo) = state else {
+                panic!("expected memo")
+            };
+            assert_eq!(
+                matches!(
+                    memo.compiled.executable.as_ref(),
+                    crate::engine::cache::CompiledOperator::ProjectedPointJoin(_)
+                ),
+                eligible,
+                "{on}"
+            );
+        }
+    }
+}

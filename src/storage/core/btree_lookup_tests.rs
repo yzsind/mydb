@@ -803,6 +803,136 @@ fn root_routing_cache_rejects_another_files_same_page_number() {
 }
 
 #[test]
+fn dense_pair_lookup_preserves_first_duplicate_and_sparse_boundaries() {
+    let key = |a, b| IndexKey::from(vec![KeyPart::Int(a), KeyPart::Int(b)]);
+    // At suffix delta 3 the guessed slot is the second duplicate. A single
+    // equality test would skip the first match. The final prefix also wraps
+    // back to the smallest suffix on this page.
+    let entries: Vec<_> = [(5, -2), (5, -1), (5, 1), (5, 1), (5, 2), (6, -2)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (a, b))| IndexEntry {
+            key: key(a, b),
+            row_id: RowId {
+                page_id: 7,
+                slot_id: i as u16,
+            },
+        })
+        .collect();
+    let leaf = IndexLeafPage::new_with_resolved_layout(entries.clone(), None);
+    assert_eq!(leaf.key_layout, KEY_LAYOUT_COMPACT_INT2);
+    let bytes = encode_index_tree_page(&IndexPage::Leaf(leaf)).unwrap();
+    for a in 4..=7 {
+        for b in -3..=4 {
+            let target = key(a, b);
+            let rows: Vec<_> = entries
+                .iter()
+                .filter(|e| e.key == target)
+                .map(|e| e.row_id)
+                .collect();
+            assert_eq!(lookup_leaf_page_bytes(&bytes, &target).unwrap().rows, rows);
+            assert_eq!(
+                lookup_leaf_page_bytes_one(&bytes, &target).unwrap().row,
+                rows.first().copied()
+            );
+        }
+    }
+}
+
+#[test]
+fn cached_integer_routes_match_decoded_separators_and_row_id_ties() {
+    let row = |page_id, slot_id| RowId { page_id, slot_id };
+    for pair in [false, true] {
+        for span in [30, 100_000] {
+            let key = |n| {
+                if pair {
+                    IndexKey::from(vec![KeyPart::Int(-7), KeyPart::Int(n)])
+                } else {
+                    IndexKey::from(vec![KeyPart::Int(n)])
+                }
+            };
+            let keys = [-span, -1, -1, 0, span]
+                .into_iter()
+                .enumerate()
+                .map(|(i, n)| IndexEntry {
+                    key: key(n),
+                    row_id: row(4, i as u16),
+                })
+                .collect();
+            let page = IndexInternalPage::new_generic(keys, (10..=15).collect());
+            let encoded = encode_index_tree_page(&IndexPage::Internal(page.clone())).unwrap();
+            let raw = parse_raw_internal_route_page(&encoded).unwrap().unwrap();
+            let cached = IntegerRouting::try_build(&raw).unwrap();
+            for n in [i64::MIN, -span, -2, -1, 0, 1, span, i64::MAX] {
+                for id in [row(0, 0), row(4, 1), row(4, 2), row(u32::MAX, u16::MAX)] {
+                    let child_idx = internal_child_index_by_key(&page, &key(n), id);
+                    assert_eq!(
+                        cached.route(&key(n), id),
+                        Some(RawIndexPageRoute::Child {
+                            page_id: page.children[child_idx],
+                            child_idx,
+                        })
+                    );
+                }
+            }
+            for parts in [
+                vec![KeyPart::Null],
+                vec![KeyPart::UInt(1)],
+                vec![KeyPart::Int(-7), KeyPart::Null],
+                vec![KeyPart::Int(1); if pair { 1 } else { 2 }],
+            ] {
+                assert!(cached.route(&IndexKey::from(parts), row(0, 0)).is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn alternating_subtrees_keep_hot_internal_routes_without_pins() {
+    let key =
+        |n: usize| IndexKey::from(vec![KeyPart::String(format!("{n:06}{}", "x".repeat(256)))]);
+    let (_dir, index) = index_fixture((0..12000).map(key).collect());
+    let root = index.root_page.load(Ordering::Acquire);
+    let first_child = |key: &IndexKey| {
+        let RawIndexPageRoute::Child { page_id, .. } = index
+            .route_page_for_key(
+                root,
+                key,
+                RowId {
+                    page_id: 0,
+                    slot_id: 0,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected at least three tree levels")
+        };
+        page_id
+    };
+    let left = key(10);
+    let a = first_child(&left);
+    let right = (500..12000)
+        .step_by(500)
+        .map(key)
+        .find(|key| first_child(key) != a)
+        .unwrap();
+    let b = first_child(&right);
+    let rows = [
+        index.get(&left, false).unwrap(),
+        index.get(&right, false).unwrap(),
+    ];
+    assert_eq!(rows.iter().map(Vec::len).sum::<usize>(), 2);
+    for _ in 0..=ROOT_ROUTING_MIN_READS {
+        assert_eq!(index.get_unique_one(&left).unwrap(), Some(rows[0][0]));
+        assert_eq!(index.get_unique_one(&right).unwrap(), Some(rows[1][0]));
+    }
+    for page in [a, b] {
+        assert!(index.with_cached_root(page, |_| Ok(())).unwrap().is_some());
+    }
+    assert_eq!(index.buffer_pool.snapshot().pinned_pages, 0);
+}
+
+#[test]
 fn hot_internal_routing_image_follows_mutation_and_eviction() {
     let (_dir, index) = index_fixture_with_durability(
         (0..12000)
@@ -813,7 +943,11 @@ fn hot_internal_routing_image_follows_mutation_and_eviction() {
     let key = IndexKey::from(vec![KeyPart::String(format!("005000{}", "x".repeat(256)))]);
     let expected = warm_root_routing(&index, &key);
     assert!(expected.is_some());
-    let token = index.internal_routing.get().unwrap().load_full().unwrap();
+    let token = index
+        .internal_routing
+        .iter()
+        .find_map(|s| s.token.get()?.load_full())
+        .unwrap();
     assert_ne!(token.page_id, index.root_page.load(Ordering::Acquire));
     let parent = index
         .buffer_pool
@@ -826,7 +960,14 @@ fn hot_internal_routing_image_follows_mutation_and_eviction() {
     assert!(token.image.load().is_none());
     assert!(payload.upgrade().is_none());
     assert_eq!(index.get_unique_one(&key).unwrap(), expected);
-    let token = index.internal_routing.get().unwrap().load_full().unwrap();
+    let token = index
+        .internal_slot(token.page_id)
+        .token
+        .get()
+        .unwrap()
+        .load_full()
+        .unwrap();
+    assert!(token.image.load().is_some());
     index.buffer_pool.flush_and_evict_all().unwrap();
     assert!(token.image.load().is_none());
     assert_eq!(index.get_unique_one(&key).unwrap(), expected);

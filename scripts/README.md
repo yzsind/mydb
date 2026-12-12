@@ -36,6 +36,7 @@ archive; native execution checks remain enabled by default.
 | Purpose | Entry point |
 |---|---|
 | Portable Linux build and ABI contract | `build_linux_glibc217.py`, `check_elf_abi.py`, `verify_linux_compat.py` |
+| Optional profile-guided Linux x86_64 server build | `bash scripts/build_linux_pgo.sh --help` for isolated training, profile checks and the two build passes |
 | Host-native release packaging and licenses | `package_release.py`, `release_licenses.py` |
 | Extracted release package, version, TLS and crash recovery checks | `verify_release_package.py --package ARCHIVE --output /tmp/mydb/package-check` |
 | Expression, JSON and authentication protocol release gates | `verify_expression_protocol.py`, `verify_json_protocol.py`, `auth_protocol_gate.py` |

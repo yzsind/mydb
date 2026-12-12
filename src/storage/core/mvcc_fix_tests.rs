@@ -620,6 +620,102 @@ fn mvcc_fix_noop_savepoint_keeps_wal_buffer_parked() {
 }
 
 #[test]
+fn reclaimed_heap_writer_does_not_reenter_the_transaction_directory() {
+    let (_dir, db) = edge_db();
+    let table = db.table("test.t").unwrap();
+    let seed = db.begin_txn().unwrap();
+    let row_id = db
+        .insert_rows(seed, "test.t", vec![vec![Value::Int(3), Value::Int(30)]])
+        .unwrap()[0];
+    db.commit_txn(seed.txn_id).unwrap();
+    let advance = db.begin_txn().unwrap();
+    edge_update(&db, advance, 1, 11);
+    db.commit_txn(advance.txn_id).unwrap();
+    db.gc_committed_txn_slots();
+    assert!(db.min_retained_txn_id.load(Ordering::Acquire) >= seed.txn_id);
+    let reader = db.begin_txn().unwrap();
+    let row = db.read_mvcc_row(table.id, row_id).unwrap().unwrap();
+
+    let directory = db.txns.write();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let other = Arc::clone(&db);
+    let worker = std::thread::spawn(move || {
+        let result = other
+            .check_dml_write_allowed(reader, table.id, &row)
+            .and_then(|_| {
+                other.fk_parent_row_key_matches_projected(
+                    &table,
+                    &table.indexes[0],
+                    &[0],
+                    row_id,
+                    &IndexKey::from(vec![KeyPart::Int(3)]),
+                    reader,
+                )
+            });
+        tx.send(result).unwrap();
+    });
+    let result = rx.recv_timeout(std::time::Duration::from_secs(1));
+    drop(directory);
+    worker.join().unwrap();
+    assert!(result
+        .expect("retired heap writer waited for the directory")
+        .unwrap());
+    db.rollback_txn(reader.txn_id).unwrap();
+}
+
+#[test]
+fn promoted_writer_must_not_rearm_a_prepared_branch() {
+    let (_dir, db) = edge_db();
+    let writer = db.begin_txn().unwrap();
+    edge_update(&db, writer, 1, 99);
+    let xid = crate::xa::Xid::new(1, b"writer-promotion".to_vec(), vec![]).unwrap();
+    db.prepare_xa(writer.txn_id, 0, xid.clone()).unwrap();
+    assert!(db
+        .enable_txn_wal_buffering_for_write(writer.txn_id)
+        .is_err());
+    db.rollback_prepared(&xid).unwrap();
+    assert_eq!(edge_current(&db), vec![(1, 10), (2, 20)]);
+}
+
+#[test]
+fn promoted_writer_can_resume_without_the_transaction_directory() {
+    let (_dir, db) = edge_db();
+    let table = db.table("test.t").unwrap();
+    let writer = db.begin_txn().unwrap();
+    assert!(!txn_wal_buffering_active(&db.log, writer.txn_id));
+    edge_update(&db, writer, 1, 11);
+    let savepoint = db.statement_savepoint(writer.txn_id).unwrap();
+    let pending = txn_wal_buffer_len(&db.log, writer.txn_id);
+    assert!(pending > 0);
+
+    // A different worker cannot rely on the starter's thread-local undo hint.
+    let directory = db.txns.write();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let other = Arc::clone(&db);
+    let worker = std::thread::spawn(move || {
+        tx.send(other.check_dml_allowed_for_table(writer, table.id))
+            .unwrap();
+    });
+    let result = rx.recv_timeout(std::time::Duration::from_secs(1));
+    drop(directory);
+    worker.join().unwrap();
+    result
+        .expect("repeated write admission blocked on the transaction directory")
+        .unwrap();
+    assert_eq!(txn_wal_buffer_len(&db.log, writer.txn_id), pending);
+
+    edge_update(&db, writer, 2, 22);
+    db.rollback_to_statement_savepoint(writer.txn_id, savepoint)
+        .unwrap();
+    edge_update(&db, writer, 1, 13);
+    db.commit_txn(writer.txn_id).unwrap();
+    assert!(db
+        .enable_txn_wal_buffering_for_write(writer.txn_id)
+        .is_err());
+    assert_eq!(edge_current(&db), vec![(1, 13), (2, 20)]);
+}
+
+#[test]
 fn buffered_statement_savepoint_does_not_wait_for_wal_mutex() {
     let (_dir, db) = edge_db();
     let writer = db.begin_dml_txn().unwrap();

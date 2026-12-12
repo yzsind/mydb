@@ -16224,6 +16224,88 @@ fn row_lock_waiters_are_served_before_newcomers() {
 }
 
 #[test]
+fn uncontended_sharded_row_grants_do_not_enter_waiter_latches() {
+    if !row_lock_sharding_enabled() || !row_lock_direct_wake_enabled() {
+        return;
+    }
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let db = Arc::new(open_memory_test_db(dir.path()));
+    let txn = db.begin_txn().unwrap().txn_id;
+    let row = RowId::new(4, 5);
+    let registration = db.row_lock_parkers.shard(txn).lock().unwrap();
+    let generation = db.row_lock_signals.shards[RowLockSignals::shard_index_for(row)]
+        .counter
+        .lock()
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker_db = Arc::clone(&db);
+    let worker = std::thread::spawn(move || {
+        tx.send(worker_db.acquire_row_lock_blocking(txn, 9, row, LockMode::Exclusive))
+            .unwrap();
+    });
+    let grant = rx.recv_timeout(Duration::from_secs(1));
+    drop(generation);
+    drop(registration);
+    worker.join().unwrap();
+    db.rollback_txn(txn).unwrap();
+    grant.unwrap().unwrap();
+}
+
+#[test]
+fn unique_key_parking_only_arms_the_signal_it_uses() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let db = Arc::new(open_memory_test_db(dir.path()));
+    let owner = db.begin_txn().unwrap().txn_id;
+    let waiter = db.begin_txn().unwrap().txn_id;
+    let key = IndexKey::from(vec![KeyPart::Int(55)]);
+    db.lock_unique_keys_nonblocking(owner, vec![(9, "uk", key.clone())])
+        .unwrap();
+    let worker_db = Arc::clone(&db);
+    let worker =
+        std::thread::spawn(move || worker_db.check_unique_key_lock_blocking(waiter, 9, "uk", &key));
+    let direct = row_lock_direct_wake_enabled();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut registered = false;
+    let mut broadcasts = false;
+    let unrelated = RowId::new(42, 1);
+    let signal = db.row_lock_signals.snapshot(unrelated);
+    while Instant::now() < deadline {
+        if matches!(
+            db.process_lock_wait_resource(waiter),
+            Some(LockWaitResource::Unique(_))
+        ) {
+            registered = true;
+            db.notify_lock_waiters_for_rows([(7, unrelated)]);
+            broadcasts |= db.lock_wait_waiters.load(Ordering::SeqCst) != 0;
+            if broadcasts || (direct && db.row_lock_signals.snapshot(unrelated) != signal) {
+                break;
+            }
+            if direct {
+                std::thread::sleep(Duration::from_millis(2));
+                broadcasts |= db.lock_wait_waiters.load(Ordering::SeqCst) != 0;
+                break;
+            }
+        }
+        std::thread::yield_now();
+    }
+    let unrelated_changed = db.row_lock_signals.snapshot(unrelated) != signal;
+    db.commit_txn(owner).unwrap();
+    assert!(worker.join().unwrap().unwrap());
+    db.rollback_txn(waiter).unwrap();
+    assert!(registered);
+    assert_eq!(broadcasts, !direct);
+    assert!(!unrelated_changed);
+    assert_eq!(db.row_lock_parkers.registered_rows(), 0);
+    assert!(!db
+        .row_lock_parkers
+        .shard(waiter)
+        .lock()
+        .unwrap()
+        .contains_key(&waiter));
+    assert_eq!(db.lock_wait_waiters.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn non_row_lock_notification_does_not_wake_row_parker() {
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(open_memory_test_db(dir.path()));
@@ -32049,6 +32131,117 @@ fn heap_extent_baseline_preparation_does_not_hold_the_wal_latch() {
         unlocked.load(Ordering::Relaxed),
         "page baseline compression/encoding serialized other tables behind the WAL latch"
     );
+}
+
+#[test]
+fn composite_integer_reservations_are_exact_and_survive_savepoint_replay() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let db = open_memory_test_db(dir.path());
+    let first = db.begin_txn().unwrap();
+    let other = db.begin_txn().unwrap();
+    let key = |prefix: i64, suffix| {
+        IndexKey::from(vec![KeyPart::UInt(u64::MAX), KeyPart::Int(prefix), suffix])
+    };
+    let batch = |prefix| {
+        (-4..=3)
+            .rev()
+            .map(|n| (9, "Pk", key(prefix, KeyPart::Int(n))))
+            .collect()
+    };
+    db.lock_unique_keys_nonblocking(first.txn_id, batch(1))
+        .unwrap();
+    let reserved = key(1, KeyPart::Int(0));
+    assert!(!db
+        .unique_reservations
+        .may_reserve_key(first.txn_id, 9, "pk", &reserved));
+    assert!(db
+        .unique_reservations
+        .may_reserve_key(other.txn_id, 9, "pk", &reserved));
+    let sp = db.statement_savepoint(first.txn_id).unwrap();
+    db.lock_unique_keys_nonblocking(first.txn_id, batch(2))
+        .unwrap();
+    {
+        let manager = db.lock_manager_read();
+        assert_eq!(manager.unique_range_locks().count(), 2);
+        assert_eq!(manager.unique_key_lock_count(), 16);
+        let mut actual = collect_prepared_locks(&manager, first.txn_id)
+            .unwrap()
+            .into_iter()
+            .map(|entry| match entry {
+                crate::wal::PreparedLockEntry::UniqueKey { key_bytes, .. } => {
+                    serde_json::from_slice::<IndexKey>(&key_bytes).unwrap()
+                }
+                _ => panic!("unexpected lock type"),
+            })
+            .collect::<Vec<_>>();
+        actual.sort();
+        let expected = (1..=2)
+            .flat_map(|prefix| (-4..=3).map(move |n| key(prefix, KeyPart::Int(n))))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+    }
+    let free = |key: IndexKey| {
+        db.lock_manager_read().unique_key_uncontended(
+            other.txn_id,
+            9,
+            "pK",
+            &key,
+            &db.lock_owner_status(),
+        )
+    };
+    for n in [-4, -1, 3] {
+        assert!(!free(key(1, KeyPart::Int(n))));
+        assert!(!free(key(2, KeyPart::Int(n))));
+    }
+    assert!(free(key(3, KeyPart::Int(0))));
+    assert!(free(key(1, KeyPart::Int(4))));
+    assert!(free(key(1, KeyPart::UInt(1))));
+    assert!(free(IndexKey::from(vec![KeyPart::Int(1)])));
+    db.rollback_to_statement_savepoint(first.txn_id, sp)
+        .unwrap();
+    assert!(!free(key(1, KeyPart::Int(0))));
+    assert!(free(key(2, KeyPart::Int(0))));
+    db.lock_unique_keys_nonblocking(other.txn_id, batch(2))
+        .unwrap();
+    let err = db
+        .lock_unique_keys_nonblocking(other.txn_id, batch(1))
+        .unwrap_err();
+    assert!(is_lock_wait_pending_error(&err));
+    db.rollback_txn(other.txn_id).unwrap();
+    db.commit_txn(first.txn_id).unwrap();
+    assert_eq!(db.lock_manager_read().unique_key_lock_count(), 0);
+}
+
+#[test]
+fn composite_integer_reservations_never_cover_gaps_or_different_prefixes() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let db = open_memory_test_db(dir.path());
+    let key = |p, n| IndexKey::from(vec![KeyPart::Int(p), KeyPart::UInt(n)]);
+    for entries in [
+        [(1, 1), (1, 2), (1, 4), (1, 5)],
+        [(1, 1), (1, 2), (2, 3), (2, 4)],
+    ] {
+        let txn = db.begin_txn().unwrap();
+        let locks = entries
+            .into_iter()
+            .map(|(p, n)| (9, "pk", key(p, n)))
+            .collect();
+        db.lock_unique_keys_nonblocking(txn.txn_id, locks).unwrap();
+        let manager = db.lock_manager_read();
+        assert_eq!(manager.unique_range_locks().count(), 0);
+        assert_eq!(manager.unique_locks.len(), 4);
+        for (p, n) in [(1, 3), (2, 2), (2, 5)] {
+            assert!(manager.unique_key_uncontended(
+                txn.txn_id + 1,
+                9,
+                "pk",
+                &key(p, n),
+                &db.lock_owner_status(),
+            ));
+        }
+        drop(manager);
+        db.rollback_txn(txn.txn_id).unwrap();
+    }
 }
 
 #[test]

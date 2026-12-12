@@ -1313,6 +1313,20 @@ impl Database {
     /// Arm the same bounded WAL buffer used by write-first transactions,
     /// retaining every earlier buffered record when this is called again.
     pub(crate) fn enable_txn_wal_buffering_for_write(&self, txn_id: u64) -> Result<(), QueryError> {
+        // Only a persistent read-write transaction can have an armed buffer.
+        // Mid-transaction drains retain that flag. Check the live slot as well:
+        // an outstanding buffer alone does not authorize writes after XA PREPARE.
+        let buffering = self.config.durability != DurabilityMode::Memory
+            && txn_wal_buffer_feature_enabled();
+        if buffering
+            && txn_wal_buffering_active(&self.log, txn_id)
+            && self
+                .slot_status_cache
+                .lookup(txn_id)
+                .is_some_and(|(status, _)| status == TxnStatus::Active)
+        {
+            return self.ensure_operational();
+        }
         // A temporary-table statement may have allocated this slot without
         // WAL. Serialize promotion with undo appends, including parallel DML.
         let head = self.undo_head_for_statement(txn_id)?;
@@ -1340,7 +1354,7 @@ impl Database {
                 true,
             )?;
         }
-        if self.config.durability == DurabilityMode::Memory || !txn_wal_buffer_feature_enabled() {
+        if !buffering {
             return Ok(());
         }
         let eligible = {
@@ -1705,7 +1719,15 @@ impl Database {
         let Some((table_id, row_id)) = blocked_row else {
             return self.wait_for_lock_signal(started);
         };
-        let signal = self.row_lock_signals.snapshot(row_id);
+        // Publish the wake target before rechecking eligibility. A release
+        // after the check leaves a token even if it precedes the park.
+        let direct = row_lock_direct_wake_enabled();
+        let _registration = direct.then(|| self.row_lock_parkers.register(txn_id));
+        let signal = if direct && row_lock_sharding_enabled() {
+            0
+        } else {
+            self.row_lock_signals.snapshot(row_id)
+        };
         let still_blocked = if row_lock_sharding_enabled() {
             self.row_locks_sharded.blocked_waiting_row(txn_id)
         } else {
@@ -1741,7 +1763,7 @@ impl Database {
             self.lock_wait_signal.notify_all();
         }
         let parked_row_waiters = self.row_lock_waiters.load(Ordering::SeqCst) != 0;
-        let registered_row_parkers = self.row_lock_parkers.active_count() != 0;
+        let registered_row_parkers = self.row_lock_parkers.registered_rows() != 0;
         if parked_row_waiters || registered_row_parkers {
             if row_lock_direct_wake_enabled() {
                 // Park-based waiters don't listen on the shard condvar; this
@@ -1957,7 +1979,7 @@ impl Database {
         let async_waiters = self.row_lock_async_registry.has_waiters();
         if row_lock_direct_wake_enabled() {
             let parked_row_waiters = self.row_lock_waiters.load(Ordering::SeqCst) != 0;
-            let direct_waiters = parked_row_waiters || self.row_lock_parkers.active_count() != 0;
+            let direct_waiters = parked_row_waiters || self.row_lock_parkers.registered_rows() != 0;
             if !direct_waiters && !async_waiters {
                 return;
             }
@@ -2107,11 +2129,13 @@ impl Database {
         }
         let started = Instant::now();
         let timeout = self.lock_wait_timeout();
-        // P4: register this thread so a lock release can `unpark` exactly this
-        // waiter (the guard unregisters on every exit path). No-op cost when
-        // direct wake is disabled — we simply never consult the registry.
-        let _park_guard =
-            row_lock_direct_wake_enabled().then(|| self.row_lock_parkers.register(txn_id));
+        // The sharded path rechecks this exact row after registration.
+        // Defer registering until a conflict, keeping an uncontended grant
+        // off both the parker map and the signal shard's mutex.
+        let direct = row_lock_direct_wake_enabled();
+        let sharded = row_lock_sharding_enabled();
+        let mut park_guard =
+            (direct && !sharded).then(|| self.row_lock_parkers.register(txn_id));
         let mut wait = None;
         loop {
             crate::engine::cancel::check_cancelled()?;
@@ -2120,8 +2144,12 @@ impl Database {
             // between the failed acquire and the call to wait. Without this,
             // a notify can be lost and the waiter sleeps a full slice with
             // the lock already free.
-            let signal = self.row_lock_signals.snapshot(row_id);
-            let acquire_result = if row_lock_sharding_enabled() {
+            let signal = if direct && sharded {
+                0
+            } else {
+                self.row_lock_signals.snapshot(row_id)
+            };
+            let acquire_result = if sharded {
                 self.row_lock_acquire_sharded(txn_id, table_id, row_id, mode, true)
             } else {
                 self.lock_manager()
@@ -2136,6 +2164,9 @@ impl Database {
                     self.clear_blocking_lock_wait(txn_id);
                     return Err(err);
                 }
+            }
+            if direct {
+                park_guard.get_or_insert_with(|| self.row_lock_parkers.register(txn_id));
             }
             wait.get_or_insert_with(|| {
                 crate::engine::cancel::enter_wait_since(
@@ -2260,7 +2291,7 @@ impl Database {
         let started = Instant::now();
         let timeout = budget.unwrap_or_else(|| self.lock_wait_timeout());
         let _park_guard =
-            row_lock_direct_wake_enabled().then(|| self.row_lock_parkers.register(txn_id));
+            row_lock_direct_wake_enabled().then(|| self.row_lock_parkers.register_target(txn_id));
         let mut waited = false;
         let mut _wait_trace = None;
         let mut wait = None;
@@ -2453,12 +2484,12 @@ impl Database {
             return Err(self.lock_wait_timeout_error(elapsed));
         }
         let remaining = timeout.saturating_sub(elapsed);
-        let _waiter = LockWaiterGuard::new(&self.lock_wait_waiters);
         let wait_started = Instant::now();
         let slice = remaining.min(Duration::from_millis(20));
         if row_lock_direct_wake_enabled() {
             std::thread::park_timeout(slice);
         } else {
+            let _waiter = LockWaiterGuard::new(&self.lock_wait_waiters);
             let guard = self.lock_wait_mutex.lock().map_err(|_| {
                 error(
                     crate::error::catalog::ER_GET_ERRNO,

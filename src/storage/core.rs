@@ -2349,7 +2349,7 @@ impl RowLockSignals {
 /// not fully woken) the parked thread re-checks within one slice.
 pub(crate) struct RowLockParkers {
     shards: Box<[Mutex<HashMap<u64, thread::Thread>>]>,
-    active: AtomicUsize,
+    active_rows: AtomicUsize,
 }
 
 impl std::fmt::Debug for RowLockParkers {
@@ -2368,7 +2368,7 @@ impl RowLockParkers {
         }
         Self {
             shards: shards.into_boxed_slice(),
-            active: AtomicUsize::new(0),
+            active_rows: AtomicUsize::new(0),
         }
     }
 
@@ -2381,27 +2381,27 @@ impl RowLockParkers {
     /// a row lock. The returned guard unregisters on drop, so every exit path
     /// (acquired, timed out, cancelled, error) is leak-free.
     pub(crate) fn register(&self, txn_id: u64) -> RowLockParkGuard<'_> {
+        let mut guard = self.register_target(txn_id);
+        self.active_rows.fetch_add(1, Ordering::SeqCst);
+        guard.row = true;
+        guard
+    }
+
+    // A unique-key waiter shares the transaction wake token. It never
+    // consumes a row generation, so unrelated row releases can skip it.
+    fn register_target(&self, txn_id: u64) -> RowLockParkGuard<'_> {
         if let Ok(mut map) = self.shard(txn_id).lock() {
-            if map.insert(txn_id, thread::current()).is_none() {
-                self.active.fetch_add(1, Ordering::SeqCst);
-            }
+            map.insert(txn_id, thread::current());
         }
         RowLockParkGuard {
             parkers: self,
             txn_id,
+            row: false,
         }
     }
 
-    fn unregister(&self, txn_id: u64) {
-        if let Ok(mut map) = self.shard(txn_id).lock() {
-            if map.remove(&txn_id).is_some() {
-                self.active.fetch_sub(1, Ordering::SeqCst);
-            }
-        }
-    }
-
-    pub(crate) fn active_count(&self) -> usize {
-        self.active.load(Ordering::SeqCst)
+    fn registered_rows(&self) -> usize {
+        self.active_rows.load(Ordering::SeqCst)
     }
 
     /// Wake exactly the thread parked for `txn_id`, if any.
@@ -2432,11 +2432,17 @@ impl RowLockParkers {
 pub(crate) struct RowLockParkGuard<'a> {
     parkers: &'a RowLockParkers,
     txn_id: u64,
+    row: bool,
 }
 
 impl Drop for RowLockParkGuard<'_> {
     fn drop(&mut self) {
-        self.parkers.unregister(self.txn_id);
+        if let Ok(mut map) = self.parkers.shard(self.txn_id).lock() {
+            map.remove(&self.txn_id);
+        }
+        if self.row {
+            self.parkers.active_rows.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 

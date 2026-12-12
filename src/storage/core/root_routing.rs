@@ -1,5 +1,16 @@
 const ROOT_ROUTING_MIN_READS: u8 = 8;
 
+// A single internal-page slot churns when probes alternate between subtrees.
+// Hash only the hint, never the lookup. Collisions retain the pinned descent.
+const INTERNAL_ROUTING_SLOTS: usize = 8;
+
+#[derive(Debug, Default)]
+struct InternalRoutingSlot {
+    page: AtomicU64,
+    reads: AtomicU8,
+    token: OnceLock<arc_swap::ArcSwapOption<RootRoutingCache>>,
+}
+
 /// An immutable, optional internal-node image. The Frame owns the same
 /// invalidation token as the IndexFile, but neither owner retains a Frame or
 /// a page pin. Clearing `image` releases bytes even if the index keeps its token.
@@ -14,7 +25,86 @@ struct RootRoutingCache {
 #[derive(Debug)]
 struct RootRoutingImage {
     bytes: Box<[u8]>,
+    integers: Option<IntegerRouting>,
     _memory: crate::engine::executor::mem_budget::ControlledMemoryCharge,
+}
+
+#[derive(Debug)]
+struct IntegerSeparator {
+    key: (i64, i64),
+    row: RowId,
+    child: u64,
+}
+
+/// Decode fixed-width integer separators once per immutable image. The raw
+/// bytes remain authoritative for prefixes, mixed types and all other layouts.
+#[derive(Debug)]
+struct IntegerRouting {
+    pair: bool,
+    first_child: u64,
+    separators: Box<[IntegerSeparator]>,
+    _memory: crate::engine::executor::mem_budget::ControlledMemoryCharge,
+}
+
+impl IntegerRouting {
+    fn try_build(page: &RawInternalRoutePage<'_>) -> Option<Self> {
+        use crate::engine::executor::mem_budget::{
+            ControlledMemoryCategory, ControlledMemoryCharge,
+        };
+        let header = &page.header;
+        let pair = match header.key_layout {
+            KEY_LAYOUT_COMPACT_INT2 => true,
+            KEY_LAYOUT_COMPACT_INT_U16 | KEY_LAYOUT_COMPACT_INT_U32 => false,
+            _ => return None,
+        };
+        let bytes = header
+            .count
+            .checked_mul(std::mem::size_of::<IntegerSeparator>())?;
+        let memory = ControlledMemoryCharge::try_new_optional(
+            ControlledMemoryCategory::DerivedCache,
+            bytes,
+        )?;
+        let mut separators = Vec::new();
+        separators.try_reserve_exact(header.count).ok()?;
+        for slot in 0..header.count {
+            page.validate_separator_offset(slot).ok()?;
+            let mut cursor = header.read_slot_offset(slot);
+            let key = header.decode_key_at(&mut cursor).ok()?;
+            let key = match key.0.as_slice() {
+                [KeyPart::Int(a)] if !pair => (*a, 0),
+                [KeyPart::Int(a), KeyPart::Int(b)] if pair => (*a, *b),
+                _ => return None,
+            };
+            page.child_cursor_at(slot, cursor).ok()?;
+            let row = decode_row_id_v7_from(header.payload, &mut cursor, 0).ok()?;
+            let child = read_u64_checked(header.payload, &mut cursor).ok()?;
+            separators.push(IntegerSeparator { key, row, child });
+        }
+        Some(Self {
+            pair,
+            first_child: page.first_child,
+            separators: separators.into_boxed_slice(),
+            _memory: memory,
+        })
+    }
+
+    #[inline]
+    fn route(&self, key: &IndexKey, row: RowId) -> Option<RawIndexPageRoute> {
+        let key = match key.0.as_slice() {
+            [KeyPart::Int(a)] if !self.pair => (*a, 0),
+            [KeyPart::Int(a), KeyPart::Int(b)] if self.pair => (*a, *b),
+            _ => return None,
+        };
+        let child_idx = self
+            .separators
+            .partition_point(|entry| (entry.key, entry.row) <= (key, row));
+        let page_id = if child_idx == 0 {
+            self.first_child
+        } else {
+            self.separators[child_idx - 1].child
+        };
+        Some(RawIndexPageRoute::Child { page_id, child_idx })
+    }
 }
 
 impl Frame {
@@ -57,6 +147,11 @@ impl Frame {
 }
 
 impl IndexFile {
+    #[inline]
+    fn internal_slot(&self, page: u64) -> &InternalRoutingSlot {
+        &self.internal_routing[page as usize % INTERNAL_ROUTING_SLOTS]
+    }
+
     /// Callers hold the tree topology guard through descent and leaf access.
     /// Internal-node snapshots are invalidated before any raw writer proceeds;
     /// leaves always retain the ordinary pin and latch path.
@@ -66,7 +161,16 @@ impl IndexFile {
         key: &IndexKey,
         row_id: RowId,
     ) -> Result<Option<RawIndexPageRoute>, QueryError> {
-        self.with_cached_root(page_id, |bytes| route_index_page_bytes(bytes, key, row_id))
+        self.with_routing_image(page_id, |image| {
+            if let Some(route) = image
+                .integers
+                .as_ref()
+                .and_then(|routes| routes.route(key, row_id))
+            {
+                return Ok(route);
+            }
+            route_index_page_bytes(&image.bytes, key, row_id)
+        })
     }
 
     fn with_cached_root<T>(
@@ -74,10 +178,22 @@ impl IndexFile {
         page_id: u64,
         route: impl FnOnce(&[u8]) -> Result<T, QueryError>,
     ) -> Result<Option<T>, QueryError> {
+        self.with_routing_image(page_id, |image| route(&image.bytes))
+    }
+
+    fn with_routing_image<T>(
+        &self,
+        page_id: u64,
+        route: impl FnOnce(&RootRoutingImage) -> Result<T, QueryError>,
+    ) -> Result<Option<T>, QueryError> {
         let routing = if page_id == self.root_page.load(Ordering::Acquire) {
             &self.root_routing
         } else {
-            &self.internal_routing
+            let slot = self.internal_slot(page_id);
+            if slot.page.load(Ordering::Relaxed) != page_id {
+                return Ok(None);
+            }
+            &slot.token
         };
         let Some(slot) = routing.get() else {
             return Ok(None);
@@ -100,7 +216,7 @@ impl IndexFile {
         self.buffer_pool.shards[self.buffer_pool.shard_index_ref(self.page_key_ref(page_id))]
             .hits
             .add(1);
-        route(&image.bytes).map(Some)
+        route(image).map(Some)
     }
 
     fn remember_root_routing<P: std::ops::Deref<Target = BufferPool>>(
@@ -120,21 +236,18 @@ impl IndexFile {
             }
             &self.root_routing
         } else {
-            // Repeated visits to one subtree justify a second image. Random
-            // descents do not copy every internal page into a derived cache.
-            if self.internal_routing_page.load(Ordering::Relaxed) != frame.key.page_id {
-                self.internal_routing_page
-                    .store(frame.key.page_id, Ordering::Relaxed);
-                self.internal_routing_reads.store(1, Ordering::Relaxed);
+            let slot = self.internal_slot(frame.key.page_id);
+            if slot.page.load(Ordering::Relaxed) != frame.key.page_id {
+                slot.page.store(frame.key.page_id, Ordering::Relaxed);
+                slot.reads.store(1, Ordering::Relaxed);
                 return Ok(());
             }
-            let reads = self.internal_routing_reads.load(Ordering::Relaxed);
+            let reads = slot.reads.load(Ordering::Relaxed);
             if reads < ROOT_ROUTING_MIN_READS {
-                self.internal_routing_reads
-                    .fetch_max(reads + 1, Ordering::Relaxed);
+                slot.reads.fetch_max(reads + 1, Ordering::Relaxed);
                 return Ok(());
             }
-            &self.internal_routing
+            &slot.token
         };
         let resident = frame.root_routing.lock().as_ref().cloned();
         if let Some(cache) = resident {
@@ -174,11 +287,12 @@ impl IndexFile {
             if let Some(cache) = slot.as_ref() {
                 return Ok(Some(Arc::clone(cache)));
             }
-            if parse_raw_internal_route_page(bytes)?.is_none() {
+            let Some(page) = parse_raw_internal_route_page(bytes)? else {
                 return Ok(None);
-            }
+            };
             let image = Arc::new(RootRoutingImage {
                 bytes: bytes.into(),
+                integers: IntegerRouting::try_build(&page),
                 _memory: memory,
             });
             let cache = Arc::new(RootRoutingCache {
