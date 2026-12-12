@@ -1433,6 +1433,58 @@ fn typed_scan_predicate_compiles_timestamp_between_without_value_fallback() {
 }
 
 #[test]
+fn native_date_ranges_include_half_open_and_reversed_bounds() {
+    let mut schema = decimal_fact_schema();
+    schema
+        .columns
+        .push(col("day", DataTypeKind::Date, schema.columns.len()));
+    schema.build_column_index();
+    for text in [
+        "day BETWEEN '1996-01-01' AND '1996-03-31'",
+        "day >= '1996-01-01' AND day < '1996-04-01'",
+        "'1996-01-01' <= day AND '1996-04-01' > day",
+        "day > '1995-12-31' AND day <= '1996-03-31'",
+    ] {
+        let expression = crate::parser::parse_expr_fragment(text).unwrap();
+        let compiled = CompiledPredicate::compile(&expression, &schema).unwrap();
+        let range = compiled.inclusive_native_temporal_range().expect(text);
+        for date in ["1995-12-31", "1996-01-01", "1996-03-31", "1996-04-01"] {
+            let Value::Date(day) =
+                coerce_filter_constant(Value::String(date.into()), &DataTypeKind::Date)
+            else {
+                panic!()
+            };
+            let mut values = vec![
+                crate::engine::executor::vec::scan_bridge::PredicateValue::Null;
+                schema.columns.len()
+            ];
+            values[range.column] =
+                crate::engine::executor::vec::scan_bridge::PredicateValue::Date(day);
+            assert_eq!(
+                compiled.eval_typed(&values).unwrap(),
+                Some(i64::from(day) >= range.low && i64::from(day) <= range.high),
+                "{text}: {date}"
+            );
+        }
+    }
+    let expression = crate::parser::parse_expr_fragment("day >= ? AND day < ?").unwrap();
+    let open = |low: &str, high: Value| {
+        crate::engine::params::with_params_slice(&[Value::String(low.into()), high], || {
+            CompiledPredicate::compile(&expression, &schema)
+                .unwrap()
+                .inclusive_native_temporal_range()
+        })
+    };
+    let first = open("1996-01-01", Value::String("1996-04-01".into())).unwrap();
+    let next = open("2000-01-01", Value::String("2000-04-01".into())).unwrap();
+    assert!(
+        next.low > first.high,
+        "prepared executions must rebind the range"
+    );
+    assert!(open("1996-01-01", Value::Null).is_none());
+}
+
+#[test]
 fn native_temporal_ranges_bind_casts_and_reversed_bounds() {
     let mut session = crate::engine::api::SessionContext::default();
     session.sysvars.time_zone = "+00:00".into();
@@ -1515,6 +1567,7 @@ fn native_temporal_ranges_bind_casts_and_reversed_bounds() {
             let mut integral = schema.clone();
             let column = integral.column_index(name).unwrap();
             integral.columns[column].data_type = match kind {
+                NativeTemporalKind::Date => DataTypeKind::Date,
                 NativeTemporalKind::DateTime => DataTypeKind::DateTime { fsp: 0 },
                 NativeTemporalKind::Timestamp => DataTypeKind::Timestamp { fsp: 0 },
                 NativeTemporalKind::Time => DataTypeKind::Time { fsp: 0 },

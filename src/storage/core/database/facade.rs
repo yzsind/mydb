@@ -176,6 +176,17 @@ impl Database {
         Self::open_with_config(data_dir, StorageConfig::from_env())
     }
 
+    /// Open an admitted existing directory without starting service workers.
+    pub(crate) fn open_for_admin(data_dir: &Path, config: StorageConfig) -> Result<Self, QueryError> {
+        let control = crate::storage::control::Control::validate_existing(data_dir)?;
+        if !control.is_some_and(|c| c.initialized) {
+            return Err(crate::admin::context::failure("existing initialized database required"));
+        }
+        let mut context = RecoveryContext::default();
+        context.mode = DatabaseOpenMode::AdminRecovery;
+        Self::open_impl(data_dir.to_path_buf(), config, context, None)
+    }
+
     pub(crate) fn global_read_lock_scope(&self) -> u64 {
         self.visibility_cache_id
     }
@@ -585,7 +596,13 @@ impl Database {
         .saturating_sub(config.undo_retention.as_millis().min(u128::from(u64::MAX)) as u64)
         .saturating_mul(1_000);
         retained_undo_txns.extend(temporal_history.txn_ids_committed_since(retain_since_us));
-        let runtime_config = RuntimeStorageConfig::from_storage_config(&config);
+        let mut runtime_config = RuntimeStorageConfig::from_storage_config(&config);
+        if context.mode == DatabaseOpenMode::AdminRecovery {
+            let settings = crate::admin::context::load(&data_dir)?;
+            runtime_config.undo_segment_bytes = settings.undo_segment_bytes;
+            runtime_config.undo_retention_guarantee = settings.undo_retention_guarantee;
+            runtime_config.undo_tablespace_max_bytes = settings.undo_tablespace_max_bytes;
+        }
         let recycle = runtime_config.recyclebin;
         if recycle.min_free_pct >= recycle.target_free_pct || recycle.target_free_pct > 90 || !(1..=31_536_000).contains(&recycle.retention_seconds) || !(1000..=3_600_000).contains(&recycle.gc_interval_ms) {
             return Err(crate::recyclebin::failure("invalid recycle-bin startup policy"));

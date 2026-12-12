@@ -201,6 +201,10 @@ A job completes after its catalog commit is confirmed. Network and service
 errors are reported in the existing job and archive status fields. The source
 retains required WAL until its confirmed remote receipt has been saved locally.
 
+Restoring a backup also restores its account credentials. If the root password
+is unknown, start the restored writable instance normally, stop it, and follow
+[root password recovery](password-recovery.md). Do not modify a backup image directly.
+
 ## 3. Create and Confirm a Full Backup
 
 Connect to the source instance, for example:

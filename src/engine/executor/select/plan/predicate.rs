@@ -332,6 +332,7 @@ pub(super) struct FastConst {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NativeTemporalKind {
+    Date,
     Timestamp,
     DateTime,
     Time,
@@ -527,7 +528,9 @@ impl CompiledPredicate {
             else {
                 return None;
             };
-            let (kind, micros) = if let Some(value) = value.timestamp_micros {
+            let (kind, micros) = if let Some(value) = value.date_days {
+                (NativeTemporalKind::Date, i64::from(value))
+            } else if let Some(value) = value.timestamp_micros {
                 (NativeTemporalKind::Timestamp, value)
             } else if let Some(value) = value.datetime_micros {
                 (NativeTemporalKind::DateTime, value)
@@ -536,12 +539,21 @@ impl CompiledPredicate {
             };
             let op = if *flipped {
                 match op {
+                    BinaryOp::Gt => BinaryOp::Lt,
+                    BinaryOp::Lt => BinaryOp::Gt,
                     BinaryOp::GtEq => BinaryOp::LtEq,
                     BinaryOp::LtEq => BinaryOp::GtEq,
                     _ => return None,
                 }
             } else {
                 *op
+            };
+            // Epoch days and microseconds are discrete comparison domains.
+            // Decline an overflowing bound rather than widening the range.
+            let (op, micros) = match op {
+                BinaryOp::Gt => (BinaryOp::GtEq, micros.checked_add(1)?),
+                BinaryOp::Lt => (BinaryOp::LtEq, micros.checked_sub(1)?),
+                _ => (op, micros),
             };
             Some((*col, op, kind, micros))
         };

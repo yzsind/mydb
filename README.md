@@ -250,6 +250,7 @@ mysql -h127.0.0.1 -P8738 -uroot -proot test
 A fresh data directory creates `root@localhost` with password `root` and a `test`
 database. This account accepts only loopback connections. `WB_ROOT_PASSWORD`
 sets the initial password on first start; it does not change existing accounts.
+For a forgotten password, see [offline root password recovery](docs/password-recovery.md).
 The default protocol port is `8738`; override it with `--port`.
 
 Try a write, an aggregate, and a window function:

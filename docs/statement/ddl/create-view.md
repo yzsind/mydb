@@ -52,4 +52,5 @@ SELECT customer_id, SUM(total) FROM orders GROUP BY customer_id;
 ## Known Query Body Boundaries
 
 The view query body supports plain SELECT, set operations, and non-recursive CTEs, including shared materialization for multiple references. Recursive CTE view definitions are unsupported and return 1235 at creation time.
+Parenthesized joins with `USING` or `NATURAL JOIN` retain their merged output columns when read through a view, including nested groups and LEFT/RIGHT joins. Wildcard expansion, explicit column references, and prepared-result metadata use the same merged column order and types.
 The view body cannot contain user variables, system variables, or prepared-statement parameters (including LIMIT/OFFSET parameters); a plain parameterless CREATE VIEW can be executed through SQL PREPARE/EXECUTE.

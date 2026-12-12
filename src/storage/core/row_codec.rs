@@ -813,6 +813,30 @@ fn write_mvcc_header(out: &mut Vec<u8>, header: RowHeader, has_external: bool) {
 /// `HeapFile::scan_mvcc_payloads_range_until_with_policy`.
 #[inline(always)]
 pub(crate) fn peek_mvcc_header(input: &[u8]) -> Option<(RowHeader, usize, bool)> {
+    // Fresh and updated rows reserve both fixed-width slots. Keep this
+    // visibility probe out of the general Result/slice-reader path: its
+    // large tuple copies otherwise spill on every row of a payload scan.
+    if input.len() >= 18 {
+        let flags = input[1];
+        if flags & (FLAG_HAS_LAST_TXN_ID | FLAG_HAS_UNDO_PTR)
+            == FLAG_HAS_LAST_TXN_ID | FLAG_HAS_UNDO_PTR
+            && flags
+                & !(PUBLIC_FLAG_MASK | FLAG_HAS_LAST_TXN_ID | FLAG_HAS_UNDO_PTR | FLAG_HAS_EXTERNAL)
+                == 0
+        {
+            let last_txn_id = u64::from_le_bytes(input[2..10].try_into().unwrap());
+            let undo = u64::from_le_bytes(input[10..18].try_into().unwrap());
+            return Some((
+                RowHeader {
+                    flags: flags & PUBLIC_FLAG_MASK,
+                    last_txn_id,
+                    undo_ptr: (undo != 0).then_some(undo),
+                },
+                18,
+                flags & FLAG_HAS_EXTERNAL != 0,
+            ));
+        }
+    }
     read_mvcc_header(input).ok()
 }
 
@@ -966,6 +990,28 @@ pub(crate) fn heap_payload_live_logical_state(input: &[u8]) -> Option<bool> {
 #[cfg(test)]
 mod heap_payload_header_fast_path_tests {
     use super::*;
+
+    #[test]
+    fn payload_header_peek_matches_oracle_for_flags_and_truncation() {
+        for flags in 0..=u8::MAX {
+            for writer in [0u64, 42, u64::MAX] {
+                for undo in [0u64, 7, u64::MAX] {
+                    let mut input = vec![MVCC_ROW_VERSION, flags];
+                    input.extend_from_slice(&writer.to_le_bytes());
+                    input.extend_from_slice(&undo.to_le_bytes());
+                    input.extend_from_slice(&[0; 14]);
+                    for len in 0..=input.len() {
+                        let payload = &input[..len];
+                        assert_eq!(
+                            peek_mvcc_header(payload),
+                            read_mvcc_header(payload).ok(),
+                            "flags={flags:#x}, len={len}, writer={writer}, undo={undo}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn fixed_header_fast_path_matches_full_decoder() {
@@ -3608,6 +3654,64 @@ impl<'a> RowDecodeSink for ValueVecSink<'a> {
 }
 
 impl RowDecodePlan {
+    /// A single temporal predicate needs no generic projection loop or value
+    /// scratch. Retain the same row envelope checks and typed decode kernels;
+    /// prefix/unknown layouts leave the sink untouched for the full decoder.
+    #[inline]
+    pub(crate) fn decode_single_temporal_into_sink<S: RowDecodeSink>(
+        &self,
+        input: &[u8],
+        layout_id: u32,
+        sink: &mut S,
+        has_external: bool,
+    ) -> Result<bool, QueryError> {
+        let Some(fast) = self.fast_for_layout(layout_id) else {
+            return Ok(false);
+        };
+        let [step] = fast.steps.as_slice() else {
+            return Ok(false);
+        };
+        if !fast.covers_full_projection
+            || !matches!(step.op_tag, OP_DATE | OP_TIMESTAMP | OP_TIME | OP_DATETIME)
+        {
+            return Ok(false);
+        }
+        let (count, pos) = if fast.stored_column_count < 128
+            && input.first().copied() == Some(fast.stored_column_count as u8)
+        {
+            (fast.stored_column_count, 1)
+        } else {
+            let mut pos = 0;
+            (read_varint(input, &mut pos)? as usize, pos)
+        };
+        if count != fast.stored_column_count {
+            return Ok(false);
+        }
+        let section = row_value_section!(
+            input,
+            pos,
+            count,
+            fast.fixed_len,
+            fast.var_count,
+            has_external
+        );
+        let dest = step.dest as usize;
+        if step.nullable && column_is_null(input, section.null_bitmap_start, step.null_idx as usize)
+        {
+            sink.put_null(dest);
+        } else {
+            let offset = section.fixed_start + step.src_loc as usize;
+            put_fixed_through_sink(
+                sink,
+                dest,
+                step.op_tag,
+                step.scale_or_fsp,
+                &input[offset..offset + step.src_width as usize],
+            )?;
+        }
+        Ok(true)
+    }
+
     pub(crate) fn empty() -> Self {
         Self {
             out_len: 0,
@@ -7123,6 +7227,114 @@ mod row_codec_tests {
         assert_eq!(skip, buf.len());
         let decoded = decode_row(&buf).unwrap();
         assert_eq!(decoded, values);
+    }
+
+    #[test]
+    fn single_temporal_projection_matches_full_decoder_and_checks_envelopes() {
+        for (kind, value) in [
+            (ColumnKind::Date, Value::Date(-1)),
+            (ColumnKind::Date, Value::Date(ZERO_DATE_SENTINEL)),
+            (
+                ColumnKind::Date,
+                Value::Date(crate::types::encode_tagged_date(2020, 0, 15).unwrap()),
+            ),
+            (ColumnKind::Time { fsp: 6 }, Value::Time(-1)),
+            (
+                ColumnKind::DateTime { fsp: 6 },
+                Value::DateTime(1_577_836_800_000_001),
+            ),
+            (
+                ColumnKind::Timestamp { fsp: 3 },
+                Value::Timestamp(1_577_836_800_123_456),
+            ),
+        ] {
+            let mut codec = test_row_codec_from_columns(vec![
+                ColumnCodec { kind },
+                ColumnCodec {
+                    kind: ColumnKind::VarString,
+                },
+            ]);
+            let mut old_layout = codec.layouts[0].clone();
+            old_layout.layout_id = 2;
+            codec.layouts.push(old_layout);
+            let plan = RowDecodePlan::compile_with_codec(&[0], &codec);
+            for value in [value, Value::Null] {
+                for external in [false, true] {
+                    let mut input = Vec::new();
+                    let lob = external.then_some(LobRef {
+                        first_page_id: 7,
+                        last_page_id: 9,
+                        total_len: 300,
+                        generation: 11,
+                    });
+                    encode_row_schema_into_ext(
+                        &[value.clone(), Value::String("payload".into())],
+                        &codec,
+                        &[None, lob],
+                        &mut input,
+                    )
+                    .unwrap();
+                    let mut expected = vec![Value::Null];
+                    assert!(decode_row_into_sink_fast(
+                        &input,
+                        &codec,
+                        1,
+                        &plan,
+                        &mut ValueVecSink(&mut expected),
+                        external
+                    )
+                    .unwrap());
+                    for layout in [1, 2] {
+                        let mut actual = vec![Value::Int(99)];
+                        assert!(plan
+                            .decode_single_temporal_into_sink(
+                                &input,
+                                layout,
+                                &mut ValueVecSink(&mut actual),
+                                external
+                            )
+                            .unwrap());
+                        assert_eq!(actual, expected);
+                    }
+                    let envelope_len =
+                        2 + usize::from(external) + codec.layouts[0].value_layout.fixed_len + 2;
+                    for len in 0..envelope_len {
+                        let mut actual = vec![Value::Int(99)];
+                        assert!(
+                            plan.decode_single_temporal_into_sink(
+                                &input[..len],
+                                1,
+                                &mut ValueVecSink(&mut actual),
+                                external
+                            )
+                            .is_err(),
+                            "len={len}"
+                        );
+                        assert_eq!(
+                            actual,
+                            vec![Value::Int(99)],
+                            "failed decoding must not publish a value"
+                        );
+                    }
+                }
+            }
+            let mut actual = vec![Value::Int(99)];
+            assert!(
+                !plan
+                    .decode_single_temporal_into_sink(
+                        &[1],
+                        1,
+                        &mut ValueVecSink(&mut actual),
+                        false
+                    )
+                    .unwrap(),
+                "prefix rows require the complete default-aware decoder"
+            );
+            assert!(!plan
+                .decode_single_temporal_into_sink(&[], 99, &mut ValueVecSink(&mut actual), false)
+                .unwrap());
+            assert_eq!(actual, vec![Value::Int(99)]);
+        }
     }
 
     #[test]
