@@ -1094,6 +1094,9 @@ impl Dialect for WbDialect {
             )))));
         }
         if let Some(option) = self.inner.parse_column_option(parser)? {
+            if matches!(&option, Ok(Some(ColumnOption::Unique(_)))) {
+                let _ = parser.parse_keyword(Keyword::KEY);
+            }
             return Ok(Some(option));
         }
         // The recursive callback returns None above, entering the upstream
@@ -1105,7 +1108,13 @@ impl Dialect for WbDialect {
         } else {
             super::adapter::ColumnOptionScope::enter(&self.column_option_active)
         };
-        Ok(Some(parser.parse_optional_column_option()))
+        let option = parser.parse_optional_column_option();
+        // KEY belongs to UNIQUE KEY here; leaving it behind makes the next
+        // callback interpret it as a separate PRIMARY KEY column option.
+        if matches!(&option, Ok(Some(ColumnOption::Unique(_)))) {
+            let _ = parser.parse_keyword(Keyword::KEY);
+        }
+        Ok(Some(option))
     }
 
     fn is_column_alias(&self, kw: &Keyword, parser: &mut SqlParser) -> bool {

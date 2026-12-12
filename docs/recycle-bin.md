@@ -64,7 +64,7 @@ remain effective: restore validates the target definition and rebuilds derived
 reverse dependencies without adding constraints or rescanning child data.
 Restoring to the original table name retains CHECK names, which must be available
 in the destination schema. Restoring to a different table name regenerates CHECK
-names for that destination, preserving the expressions and enforcement. This lets
+names for that destination (including user-supplied names), preserving the expressions and enforcement. Use the restored names from SHOW CREATE TABLE in subsequent DROP CHECK commands. This lets
 a truncated table be restored under a new name beside its live replacement.
 RESTORE and PURGE require
 `UNLOCK TABLES` first; SHOW RECYCLEBIN remains available while tables are locked.

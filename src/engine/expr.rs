@@ -22503,7 +22503,10 @@ where
                 // Unicode. This is observable for primary-weight expansions:
                 // `_latin1'ß' = _utf8mb4'ss'` is false in either operand
                 // order, while ordinary case folding remains available.
-                if charset_introducers_only && current_unicode != candidate_unicode {
+                if charset_introducers_only
+                    && !allows_none_derivation
+                    && current_unicode != candidate_unicode
+                {
                     if current_unicode {
                         winner = Some(candidate);
                     }

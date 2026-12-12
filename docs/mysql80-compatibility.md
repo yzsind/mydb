@@ -1607,3 +1607,20 @@ COM_STMT_EXECUTE accept at most 64 attributes, with names of at most 256 UTF-8
 bytes and a cumulative 64 KiB name/value wire budget. These limits are separate
 from positional prepared-statement parameters; excess attributes return a
 protocol error before allocating their values.
+
+### Release audit follow-up: prepared values and replication identity
+
+Uploaded `COM_STMT_SEND_LONG_DATA` parameter bytes take precedence over the
+`COM_STMT_EXECUTE` NULL bitmap; a parameter without uploaded data still obeys
+that bitmap. Inline `UNIQUE KEY` remains a nullable unique constraint and does
+not implicitly create a primary key. Numeric-text conversion failures inside an
+enforced CHECK report the named constraint violation; unrelated evaluation
+failures retain their original diagnostics.
+
+`CONCAT` and `CONCAT_WS` select the Unicode superset for compatible legacy and
+Unicode operands, and their result-length bounds account for transcoding into
+the selected result charset. MySQL replication requires a readable nonempty
+source UUID for crash-safe row receipts, rejects invalid GTID sequence numbers
+and missing TABLE_MAP events, and preserves binary-charset row values as bytes.
+`SQL_AFTER_MTS_GAPS` stops at a transaction boundary even for anonymous source
+transactions.

@@ -2098,7 +2098,7 @@ impl ChannelRunner {
             status.sql_running = true;
             status.sql_state = "recovering relay log".to_string();
         });
-        if self.until_should_stop_after("", 0, None) {
+        if self.until_should_stop_after("", 0, false) {
             self.stop_on_until();
             self.mark_sql_stopped("stopped on UNTIL condition");
             return;
@@ -2322,7 +2322,7 @@ impl ChannelRunner {
     /// TxnCommit/DDL record boundary, so this reads a whole number of
     /// transactions. Row records buffer until their commit marker.
     fn sql_apply_available(&self, durable: u64) -> Result<(), QueryError> {
-        if self.until_should_stop_after("", 0, None) {
+        if self.until_should_stop_after("", 0, false) {
             self.stop_on_until();
             return Ok(());
         }
@@ -2482,7 +2482,7 @@ impl ChannelRunner {
                     None,
                     true,
                 )?;
-                if self.until_should_stop_after(&record.source_file, record.source_pos, None) {
+                if self.until_should_stop_after(&record.source_file, record.source_pos, false) {
                     self.stop_on_until();
                 }
             }
@@ -2552,11 +2552,7 @@ impl ChannelRunner {
                 if matches!(&record.op, RelayOp::XaFinish { .. }) {
                     self.cleanup_xa_receipts(xid)?;
                 }
-                if self.until_should_stop_after(
-                    &record.source_file,
-                    record.source_pos,
-                    gtid.as_deref(),
-                ) {
+                if self.until_should_stop_after(&record.source_file, record.source_pos, true) {
                     self.stop_on_until();
                 }
             }
@@ -2646,11 +2642,7 @@ impl ChannelRunner {
                         self.flush_pending_relay_commits(path, pending_commits, pending_bytes)?;
                     }
                 }
-                if self.until_should_stop_after(
-                    &record.source_file,
-                    record.source_pos,
-                    gtid.as_deref(),
-                ) {
+                if self.until_should_stop_after(&record.source_file, record.source_pos, true) {
                     self.flush_pending_relay_commits(path, pending_commits, pending_bytes)?;
                     self.stop_on_until();
                 }
@@ -2691,11 +2683,7 @@ impl ChannelRunner {
                     *source_ts,
                     true,
                 )?;
-                if self.until_should_stop_after(
-                    &record.source_file,
-                    record.source_pos,
-                    gtid.as_deref(),
-                ) {
+                if self.until_should_stop_after(&record.source_file, record.source_pos, true) {
                     self.stop_on_until();
                 }
             }
@@ -3070,34 +3058,24 @@ impl ChannelRunner {
         // operations with the FULL before-image before writing the relay op.
 
         // Capture the source's identity so `SHOW REPLICA STATUS` reports the
-        // real `Source_Server_Id` / `Source_UUID` instead of 0 / empty. Both
-        // are best-effort: a source that refuses the read still replicates.
+        // real `Source_Server_Id` / `Source_UUID` instead of 0 / empty.
+        // UUID is also the durable row-receipt identity and is required.
         let probed_server_id = conn
             .query_first::<u32, _>("SELECT @@global.server_id")
             .ok()
             .flatten();
-        let probed_uuid = conn
-            .query_first::<String, _>("SELECT @@global.server_uuid")
-            .ok()
-            .flatten();
-        if probed_server_id.is_some() || probed_uuid.is_some() {
-            self.update_status(|status| {
-                if let Some(id) = probed_server_id {
-                    status.source_server_id = id;
-                }
-                if let Some(uuid) = probed_uuid.clone() {
-                    status.source_uuid = uuid;
-                }
-            });
-        }
-        if probed_uuid.is_none() {
-            self.update_status(|status| status.source_uuid.clear());
-        }
-
-        let source = probed_uuid.filter(|uuid| !uuid.is_empty()).map_or_else(
-            || format!("endpoint:{}", cfg.source_label().to_ascii_lowercase()),
-            |uuid| format!("uuid:{}", uuid.to_ascii_lowercase()),
-        );
+        let source_uuid = require_source_uuid(
+            conn.query_first::<String, _>("SELECT @@global.server_uuid")
+                .ok()
+                .flatten(),
+        )?;
+        self.update_status(|status| {
+            if let Some(id) = probed_server_id {
+                status.source_server_id = id;
+            }
+            status.source_uuid = source_uuid.clone();
+        });
+        let source = format!("uuid:{}", source_uuid.to_ascii_lowercase());
         claim_replication_source(&self.data_dir, source, &cfg.channel, &self.runtime)?;
         let (file, pos) = self.start_position(cfg)?;
         {
@@ -3343,6 +3321,7 @@ impl ChannelRunner {
                     return Err(crate::error::catalog::ER_NOT_SUPPORTED_YET
                         .error("tagged MySQL GTIDs are not supported by MySQL 8.0 replication"));
                 }
+                validate_source_gno(ev.gno()).inspect_err(|_| mark_io_error_fatal())?;
                 table_maps.clear();
                 table_maps.shrink_to(64);
                 let gtid = format_gtid(ev.sid(), ev.gno());
@@ -3448,8 +3427,9 @@ impl ChannelRunner {
             EventData::RowsEvent(rows) => {
                 let table_id = rows.table_id();
                 let Some(table_map) = table_maps.get(&table_id) else {
+                    mark_io_error_fatal();
                     return Err(error(
-                        crate::error::catalog::ER_NOT_SUPPORTED_YET,
+                        crate::error::catalog::ER_SOURCE_FATAL_ERROR_READING_BINLOG,
                         format!("rows event references missing TABLE_MAP id {table_id}"),
                     ));
                 };
@@ -3997,7 +3977,7 @@ impl ChannelRunner {
         }
     }
 
-    fn until_should_stop_after(&self, file: &str, pos: u64, gtid: Option<&str>) -> bool {
+    fn until_should_stop_after(&self, file: &str, pos: u64, transaction_boundary: bool) -> bool {
         let Some(until) = self.runtime.until.lock().ok().and_then(|s| s.clone()) else {
             return false;
         };
@@ -4022,7 +4002,7 @@ impl ChannelRunner {
             UntilCondition::SqlAfterMtsGaps => {
                 // wodenbase has a single applier, so "no gaps" is always true on
                 // the first transaction we observe.
-                gtid.is_some()
+                transaction_boundary
             }
             _ => false,
         }
@@ -5239,9 +5219,12 @@ fn decode_replicated_string(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("utf8mb4");
+    if cs.eq_ignore_ascii_case("binary") {
+        return Ok(Value::Bytes(bytes.to_vec()));
+    }
     let text = if matches!(
         cs.to_ascii_lowercase().as_str(),
-        "utf8mb4" | "utf8mb3" | "utf8" | "binary" | "ascii"
+        "utf8mb4" | "utf8mb3" | "utf8" | "ascii"
     ) {
         std::str::from_utf8(bytes).map(str::to_owned).map_err(|_| error(
             crate::error::catalog::ER_NOT_SUPPORTED_YET,
@@ -6787,6 +6770,23 @@ fn unquote_sql_value(value: &str) -> String {
     value.to_string()
 }
 
+fn validate_source_gno(gno: u64) -> Result<(), QueryError> {
+    if gno == 0 || gno > i64::MAX as u64 {
+        return Err(crate::error::catalog::ER_SOURCE_FATAL_ERROR_READING_BINLOG
+            .error("source GTID sequence number must be in 1..=9223372036854775807"));
+    }
+    Ok(())
+}
+
+fn require_source_uuid(uuid: Option<String>) -> Result<String, QueryError> {
+    uuid.filter(|uuid| !uuid.trim().is_empty()).ok_or_else(|| {
+        mark_io_error_fatal();
+        crate::error::catalog::ER_SOURCE_FATAL_ERROR_READING_BINLOG.error(
+            "replication requires a readable nonempty @@global.server_uuid for crash-safe row receipts",
+        )
+    })
+}
+
 fn parse_gtid_set(gtids: &str) -> Result<Vec<mysql_common::packets::Sid<'static>>, QueryError> {
     if gtids.trim().is_empty() {
         return Ok(Vec::new());
@@ -6795,6 +6795,21 @@ fn parse_gtid_set(gtids: &str) -> Result<Vec<mysql_common::packets::Sid<'static>
         .split(',')
         .filter(|part| !part.trim().is_empty())
         .map(|part| {
+            // Validate before the connector converts inclusive bounds to
+            // exclusive bounds with +1. Source GTIDs use positive signed GNOs.
+            let (_, intervals) = part.trim().split_once(':').ok_or_else(|| {
+                crate::error::catalog::ER_SOURCE_FATAL_ERROR_READING_BINLOG
+                    .error("GTID lacks intervals")
+            })?;
+            for interval in intervals.split(':') {
+                for bound in interval.split('-') {
+                    let gno = bound.parse::<u64>().map_err(|_| {
+                        crate::error::catalog::ER_SOURCE_FATAL_ERROR_READING_BINLOG
+                            .error("invalid GTID interval")
+                    })?;
+                    validate_source_gno(gno)?;
+                }
+            }
             mysql_common::packets::Sid::from_str(part.trim()).map_err(|err| {
                 error(
                     crate::error::catalog::ER_NOT_SUPPORTED_YET,
@@ -7143,7 +7158,9 @@ fn take_io_error_fatal() -> bool {
 /// or a site that explicitly flagged itself fatal — stop; connection/network
 /// errors (2003) and racy mid-stream conditions retry. (R8)
 fn io_error_is_fatal(error: &QueryError, marked_fatal: bool) -> bool {
-    marked_fatal || error.is(crate::error::catalog::ER_BINLOG_FATAL_ERROR)
+    marked_fatal
+        || error.is(crate::error::catalog::ER_BINLOG_FATAL_ERROR)
+        || error.is(crate::error::catalog::ER_SOURCE_FATAL_ERROR_READING_BINLOG)
 }
 
 fn source_error_message(err: &mysql::Error) -> String {
@@ -8589,6 +8606,35 @@ mod tests {
                 &status.executed_gtid_set,
                 &format!("{sid}:2")
             ));
+        }
+    }
+
+    #[test]
+    fn release_hunt_invalid_source_gtid_is_fatal_before_progress() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let engine = Arc::new(StorageQueryEngine::open(dir.path()).unwrap());
+        let (runtime, runner) = make_split_runner(dir.path(), engine);
+        for gno in [0, u64::MAX] {
+            let gtid = mysql_common::binlog::events::GtidEvent::new([1; 16], gno);
+            let mut body = Vec::new();
+            gtid.serialize(&mut body);
+            let bytes = test_event_bytes(EventType::GTID_EVENT, 180, body);
+            let mut reader = EventStreamReader::new(BinlogVersion::Version4);
+            let event = reader.read(&bytes[..]).unwrap().unwrap();
+            let mut txn = TxnBuffer::default();
+            take_io_error_fatal();
+            let err = runner
+                .handle_source_event(
+                    &event,
+                    &mut "bin.000001".into(),
+                    180,
+                    &mut HashMap::new(),
+                    &mut txn,
+                )
+                .unwrap_err();
+            assert!(io_error_is_fatal(&err, take_io_error_fatal()));
+            assert!(txn.gtid.is_none());
+            assert!(runtime.status.lock().unwrap().retrieved_gtid_set.is_empty());
         }
     }
 
@@ -10542,6 +10588,92 @@ mod tests {
     }
 
     #[test]
+    fn release_hunt_legacy_empty_identity_cannot_replay_rows() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let engine = Arc::new(StorageQueryEngine::open(dir.path()).unwrap());
+        engine
+            .execute("CREATE TABLE t(id INT PRIMARY KEY)")
+            .unwrap();
+        engine.execute("INSERT INTO t VALUES(1)").unwrap();
+        let (_, runner) = make_split_runner(dir.path(), engine.clone());
+        let record = RelayRecord {
+            source_uuid: String::new(),
+            source_file: "bin.000001".into(),
+            source_pos: 120,
+            gtid: None,
+            op: RelayOp::Noop,
+        };
+        let ops = vec![RelayOp::WriteRows {
+            database: "test".into(),
+            table: "t".into(),
+            rows: vec![vec![Value::Int(1)]],
+        }];
+        let err = runner
+            .prepare_row_records_at_boundary(ops, None, &record)
+            .err()
+            .expect("empty identity must be rejected before replay");
+        assert_eq!(err.code(), 1236);
+        assert!(err.message().contains("consistent snapshot"));
+    }
+
+    #[test]
+    fn release_hunt_source_identity_is_required() {
+        for uuid in [None, Some(String::new()), Some(" ".into())] {
+            take_io_error_fatal();
+            let err = require_source_uuid(uuid).unwrap_err();
+            assert!(io_error_is_fatal(&err, take_io_error_fatal()));
+        }
+        assert_eq!(
+            require_source_uuid(Some("source-a".into())).unwrap(),
+            "source-a"
+        );
+    }
+
+    #[test]
+    fn release_hunt_anonymous_until_and_missing_table_map() {
+        let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+        let engine = Arc::new(StorageQueryEngine::open(dir.path()).unwrap());
+        let (runtime, runner) = make_split_runner(dir.path(), engine);
+        *runtime.until.lock().unwrap() = Some(UntilCondition::SqlAfterMtsGaps);
+        assert!(!runner.until_should_stop_after("", 0, false));
+        assert!(!runner.until_should_stop_after("bin.000001", 120, false));
+        assert!(runner.until_should_stop_after("bin.000001", 120, true));
+        let rows = vec![1, 0, 0, 0, 0, 0, 1, 0, 2, 0, 1, 255, 0, 1, 0, 0, 0];
+        let bytes = test_event_bytes(EventType::WRITE_ROWS_EVENT, 120, rows);
+        let mut reader = EventStreamReader::new(BinlogVersion::Version4);
+        let event = reader.read(&bytes[..]).unwrap().unwrap();
+        take_io_error_fatal();
+        let err = runner
+            .handle_source_event(
+                &event,
+                &mut "bin.000001".into(),
+                120,
+                &mut HashMap::new(),
+                &mut TxnBuffer::default(),
+            )
+            .unwrap_err();
+        assert!(err.message().contains("missing TABLE_MAP"));
+        assert!(io_error_is_fatal(&err, take_io_error_fatal()));
+    }
+
+    #[test]
+    fn release_hunt_gtid_extremes_rejected_without_panic() {
+        let uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        for interval in ["0", "18446744073709551615", "1-18446744073709551615"] {
+            assert!(parse_gtid_set(&format!("{uuid}:{interval}")).is_err());
+        }
+        assert!(parse_gtid_set(&format!("{uuid}:1-9223372036854775807")).is_ok());
+    }
+
+    #[test]
+    fn release_hunt_binary_replication_preserves_bytes() {
+        assert_eq!(
+            decode_replicated_string(&[0, 255, 128], Some("binary")).unwrap(),
+            Value::Bytes(vec![0, 255, 128])
+        );
+    }
+
+    #[test]
     fn audit_strings_never_replace_invalid_utf8() {
         assert!(decode_replicated_string(b"caf\xe9", Some("utf8mb4")).is_err());
         assert_eq!(
@@ -11357,9 +11489,9 @@ mod tests {
             file: "bin.999999".into(),
             pos: 500,
         });
-        assert!(!runner.until_should_stop_after("bin.999999", 499, None));
-        assert!(runner.until_should_stop_after("bin.999999", 500, None));
-        assert!(runner.until_should_stop_after("bin.1000000", 4, None));
+        assert!(!runner.until_should_stop_after("bin.999999", 499, true));
+        assert!(runner.until_should_stop_after("bin.999999", 500, true));
+        assert!(runner.until_should_stop_after("bin.1000000", 4, true));
         {
             let mut status = runtime.status.lock().unwrap();
             status.exec_source_log_file = "bin.1000000".into();

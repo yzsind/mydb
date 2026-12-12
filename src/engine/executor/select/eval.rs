@@ -4329,17 +4329,6 @@ pub(super) fn plan_expr_collation(
                 .iter()
                 .find_map(|arg| plan_expr_collation(arg, row));
         }
-        if name.eq_ignore_ascii_case("CONCAT") || name.eq_ignore_ascii_case("CONCAT_WS") {
-            return args
-                .iter()
-                .find_map(|arg| plan_expr_collation(arg, row))
-                .or_else(|| {
-                    args.iter().find_map(|arg| {
-                        crate::engine::expr::expression_metadata_collation_id(arg)
-                            .and_then(crate::charset::resolve_collation_id)
-                    })
-                });
-        }
         // Other built-ins share the bind-time result-domain algebra. In
         // particular, string transforms retain their argument's collation,
         // while casts and formatters may use the connection collation.
