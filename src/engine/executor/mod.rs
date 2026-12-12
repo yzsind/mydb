@@ -8156,12 +8156,16 @@ impl StorageQueryEngine {
         // nextest captures stderr separately for every case. Successful DDL
         // and load-inflated "slow" lines add large formatting/capture costs
         // without diagnostic value; production builds retain both logs, and
-        // failures remain visible in tests.
+        // opted-in failure details retain the same bounded path in tests.
         let emit_routine_test_log = !cfg!(test);
         let emit_ddl_log = metadata.is_ddl && emit_routine_test_log;
         let emit_slow_log = elapsed > log_config.slow_sql_threshold && emit_routine_test_log;
+        if result.is_err() && !crate::util::logging::statement_limit::admit_failure() {
+            return;
+        }
         if emit_ddl_log || emit_slow_log || result.is_err() {
-            let sql_for_log = redact_sql_for_log(sql);
+            let redacted_sql = redact_sql_for_log(sql);
+            let sql_for_log = crate::util::logging::statement_limit::bounded_text(&redacted_sql);
             if emit_ddl_log {
                 let status = if result.is_ok() { "ok" } else { "failed" };
                 log_message(format_args!(
@@ -8193,13 +8197,14 @@ impl StorageQueryEngine {
                     session.current_database,
                     err.code(),
                     err.sql_state(),
-                    if crate::engine::ai::sql::sql_may_have_ai(sql)
-                        || crate::engine::http::sensitive(sql)
-                    {
-                        crate::engine::http::redaction_marker(sql, true)
-                    } else {
-                        err.message()
-                    },
+                    crate::util::logging::statement_limit::bounded_text(
+                        if crate::engine::ai::sql::sql_may_have_ai(sql)
+                            || crate::engine::http::sensitive(sql)
+                        {
+                            crate::engine::http::redaction_marker(sql, true)
+                        } else {
+                            err.message()
+                        }),
                 ));
             }
         }

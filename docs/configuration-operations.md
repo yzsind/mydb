@@ -14,6 +14,17 @@ An empty value explicitly permits unrestricted paths; prefer a dedicated
 directory. The existing `FILE` privilege checks still apply. `LOAD DATA LOCAL`
 uses client-supplied data and is controlled separately by `local_infile`.
 
+## Failed SQL diagnostics
+
+Automatic failed-statement detail logging is disabled by default. Set the
+process environment variable `WB_FAILED_SQL_LOG=1` to enable it for diagnosis.
+It admits at most eight failures per one-second window across all connections
+and SQL shapes, summarizes suppressed failures on the next active window, and
+limits SQL/error text to 4096 UTF-8 bytes each. Failed statements' automatic
+DDL/slow diagnostic lines share this gate. Client errors and statement/error
+counters remain available; explicitly enabled audit, general, and slow query
+logs keep their own settings and destinations.
+
 ## Backup Resource Budgets
 
 The following startup options also accept the corresponding `WB_` environment

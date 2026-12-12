@@ -1252,10 +1252,16 @@ fn eval_plan_expr_legacy_inner(expr: &Expr, row: &PlanRow) -> Result<Value, Quer
         Expr::Function { name, .. } if name == crate::parser::FT_MATCH_FUNCTION => {
             resolve_fulltext_score(expr, row)
         }
-        Expr::Function { name, args, .. } if planner::is_aggregate_function(name) => Err(error(
-            crate::error::catalog::ER_INVALID_GROUP_FUNC_USE,
-            format!("invalid use of group function '{name}'"),
-        )),
+        Expr::Function { name, .. } if planner::is_aggregate_function(name) => {
+            if row.agg_values.is_some() || row.group.is_some() {
+                eval_aggregate_expr(expr, row.group.as_deref().unwrap_or(&[]), row)
+            } else {
+                Err(error(
+                    crate::error::catalog::ER_INVALID_GROUP_FUNC_USE,
+                    format!("invalid use of group function '{name}'"),
+                ))
+            }
+        }
         Expr::Function { name, args, .. } => {
             if name.eq_ignore_ascii_case("FIELD") {
                 let domain = plan_field_domain(args, row);
@@ -2735,18 +2741,16 @@ fn eval_plan_expr_with_db_inner(
             if result.columns.len() != 1 {
                 return Err(crate::engine::expr::operand_columns_error(1));
             }
-            if result.rows.len() > 1 {
-                return Err(error(
-                    crate::error::catalog::ER_SUBQUERY_NO_1_ROW,
-                    "Subquery returns more than 1 row",
-                ));
-            }
-            let value = result
-                .rows
-                .first()
-                .and_then(|row| row.first())
-                .cloned()
-                .unwrap_or(Value::Null);
+            let value = if result.rows.len() > 1 {
+                crate::engine::expr::multiple_subquery_rows_value()?
+            } else {
+                result
+                    .rows
+                    .first()
+                    .and_then(|row| row.first())
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            };
             if use_cache {
                 memo_insert(&mut eval_ctx.scalar_subqueries, key, value.clone());
             }
@@ -2979,10 +2983,16 @@ fn eval_plan_expr_with_db_inner(
         Expr::Function { name, .. } if name == crate::parser::FT_MATCH_FUNCTION => {
             resolve_fulltext_score(expr, row)
         }
-        Expr::Function { name, args, .. } if planner::is_aggregate_function(name) => Err(error(
-            crate::error::catalog::ER_INVALID_GROUP_FUNC_USE,
-            format!("invalid use of group function '{name}'"),
-        )),
+        Expr::Function { name, .. } if planner::is_aggregate_function(name) => {
+            if row.agg_values.is_some() || row.group.is_some() {
+                eval_aggregate_expr(expr, row.group.as_deref().unwrap_or(&[]), row)
+            } else {
+                Err(error(
+                    crate::error::catalog::ER_INVALID_GROUP_FUNC_USE,
+                    format!("invalid use of group function '{name}'"),
+                ))
+            }
+        }
         Expr::Function { name, args, .. } => eval_plan_scalar_function(name, args, row, |arg| {
             eval_plan_expr_with_db(db, txn, arg, row, eval_ctx)
         }),
@@ -3545,22 +3555,24 @@ fn eval_row_subquery_comparison(
             if result.columns.len() != tuple.len() {
                 return Err(crate::engine::expr::operand_columns_error(tuple.len()));
             }
-            if result.rows.len() > 1 {
-                return Err(error(
-                    crate::error::catalog::ER_SUBQUERY_NO_1_ROW,
-                    "Subquery returns more than 1 row",
-                ));
+            let multiple_rows = result.rows.len() > 1;
+            if multiple_rows {
+                crate::engine::expr::multiple_subquery_rows_value()?;
             }
             let collations: Vec<Option<u16>> = result
                 .columns
                 .iter()
                 .map(|c| c.source.collation_id)
                 .collect();
-            let values = result
-                .rows
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| vec![Value::Null; tuple.len()]);
+            let values = if multiple_rows {
+                vec![Value::Null; tuple.len()]
+            } else {
+                result
+                    .rows
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| vec![Value::Null; tuple.len()])
+            };
             if use_cache {
                 memo_insert(
                     &mut eval_ctx.row_subqueries,
@@ -5105,6 +5117,21 @@ fn fold_legacy_nested_scalar_constants_expr(
     expr: &mut Expr,
     eval_ctx: &mut EvalQueryContext,
 ) -> Result<(), QueryError> {
+    // Nested query blocks can execute SELECT while their callers' folding
+    // frames remain live. Admit the next large frame before descending.
+    crate::util::stack::with_stack(
+        crate::engine::executor::mem_budget::ControlledMemoryCategory::Executor,
+        || fold_legacy_nested_scalar_constants_expr_inner(db, txn, expr, eval_ctx),
+    )?
+}
+
+#[inline(never)]
+fn fold_legacy_nested_scalar_constants_expr_inner(
+    db: &Arc<Database>,
+    txn: TxnView,
+    expr: &mut Expr,
+    eval_ctx: &mut EvalQueryContext,
+) -> Result<(), QueryError> {
     let visit = |child: &mut Expr, eval_ctx: &mut EvalQueryContext| {
         fold_legacy_nested_scalar_constants_expr(db, txn, child, eval_ctx)
     };
@@ -5150,18 +5177,16 @@ fn fold_legacy_nested_scalar_constants_expr(
             if result.columns.len() != 1 {
                 return Err(crate::engine::expr::operand_columns_error(1));
             }
-            if result.rows.len() > 1 {
-                return Err(error(
-                    crate::error::catalog::ER_SUBQUERY_NO_1_ROW,
-                    "Subquery returns more than 1 row",
-                ));
-            }
-            let value = result
-                .rows
-                .first()
-                .and_then(|row| row.first())
-                .cloned()
-                .unwrap_or(Value::Null);
+            let value = if result.rows.len() > 1 {
+                crate::engine::expr::multiple_subquery_rows_value()?
+            } else {
+                result
+                    .rows
+                    .first()
+                    .and_then(|row| row.first())
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            };
             *expr = bind_scalar_result(value, &result.columns[0]);
         }
         Expr::Unary { expr, .. }
@@ -5477,18 +5502,16 @@ pub(super) fn resolve_batch_constant_scalar_subqueries(
                 if result.columns.len() != 1 {
                     return Err(crate::engine::expr::operand_columns_error(1));
                 }
-                if result.rows.len() > 1 {
-                    return Err(error(
-                        crate::error::catalog::ER_SUBQUERY_NO_1_ROW,
-                        "Subquery returns more than 1 row",
-                    ));
-                }
-                let value = result
-                    .rows
-                    .first()
-                    .and_then(|row| row.first())
-                    .cloned()
-                    .unwrap_or(Value::Null);
+                let value = if result.rows.len() > 1 {
+                    crate::engine::expr::multiple_subquery_rows_value()?
+                } else {
+                    result
+                        .rows
+                        .first()
+                        .and_then(|row| row.first())
+                        .cloned()
+                        .unwrap_or(Value::Null)
+                };
                 *expr = bind_scalar_result(value, &result.columns[0]);
             }
             Expr::Unary { expr, .. }
@@ -5899,10 +5922,7 @@ pub(in crate::engine::executor) fn execute_independent_scalar(
         return Err(crate::engine::expr::operand_columns_error(1));
     }
     if rows.len() > 1 {
-        return Err(error(
-            crate::error::catalog::ER_SUBQUERY_NO_1_ROW,
-            "Subquery returns more than 1 row",
-        ));
+        return crate::engine::expr::multiple_subquery_rows_value();
     }
     Ok(rows
         .into_iter()

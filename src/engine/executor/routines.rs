@@ -2973,6 +2973,7 @@ fn execute_trigger_body_inner(
     new_writable: bool,
     registry: &SessionRegistry,
 ) -> Result<Option<Vec<Value>>, QueryError> {
+    let _ignore_scope = crate::storage::DmlIgnoreCoercionGuard::suspend();
     let _partition_scope = super::partition_router::suspend_pruned_partitions();
     let program = compile_trigger(trigger, table)?;
     let mut frame = RoutineFrame {

@@ -26380,6 +26380,7 @@ fn walk_collect_aggregates(expr: &Expr, seen: &mut AggregateCallSet, out: &mut V
             walk_collect_aggregates(left, seen, out);
             walk_collect_aggregates(right, seen, out);
         }
+        Expr::InSubquery { expr, .. } => walk_collect_aggregates(expr, seen, out),
         Expr::InList { expr, list, .. } => {
             walk_collect_aggregates(expr, seen, out);
             for item in list {

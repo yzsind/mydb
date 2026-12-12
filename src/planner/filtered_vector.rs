@@ -434,7 +434,18 @@ pub(super) fn plan_filtered_vector(
             PhysicalPlan::SeqScan { .. } | PhysicalPlan::ZoneMapScan { .. }
         )
         && pilot < exact.min(prefilter);
-    let (strategy, total) = if probe_complex_filter {
+    // Without analyzed distribution statistics, automatic ANN selection can
+    // miss nearer filtered rows before metadata maintenance changes the plan.
+    // Keep the IVF bootstrap window exact; explicit effort hints and disabling
+    // brute fallback still opt in. HNSW keeps its existing cost policy.
+    let bootstrap_exact = hint.is_none()
+        && cfg.brute_threshold != 0
+        && index.is_some_and(|idx| idx.vector_algo() == crate::storage::schema::VectorAlgo::Ivf)
+        && (table.schema.stats.analyzed_at_unix_ms.is_none()
+            || table.schema.stats.columns.is_empty());
+    let (strategy, total) = if bootstrap_exact {
+        (FilteredVectorStrategy::Exact, exact)
+    } else if probe_complex_filter {
         (FilteredVectorStrategy::IterativeAnn, iterative)
     } else if index.is_none()
         || (hint.is_none() && cfg.brute_threshold != 0 && exact <= prefilter.min(iterative))

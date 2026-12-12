@@ -555,7 +555,12 @@ pub(super) fn validate_assignment_qualifier(
 ) -> Result<(), QueryError> {
     if let Some(qualifier) = &assignment.table_qualifier {
         let expected = alias.unwrap_or(table.rsplit('.').next().unwrap_or(table));
-        if !qualifier.eq_ignore_ascii_case(expected) {
+        let matches = if qualifier.contains('.') {
+            alias.is_none() && qualifier.eq_ignore_ascii_case(table)
+        } else {
+            qualifier.eq_ignore_ascii_case(expected)
+        };
+        if !matches {
             return Err(error(
                 crate::error::catalog::ER_BAD_FIELD_ERROR,
                 format!("unknown column '{}.{}'", qualifier, assignment.column),
@@ -635,7 +640,7 @@ pub(super) fn execute_update(
         .to_string();
     let table = db.table(&stmt.table)?.clone();
     for assignment in &stmt.assignments {
-        validate_assignment_qualifier(assignment, &outer_tname, outer_alias.as_deref())?;
+        validate_assignment_qualifier(assignment, &stmt.table, outer_alias.as_deref())?;
     }
     let selection_is_correlated = stmt.selection.as_ref().is_some_and(|selection| {
         expr_has_correlated_subquery(
@@ -3013,6 +3018,53 @@ pub(super) fn eval_view_check(
     eval_bool(&resolved, table, values)
 }
 
+/// Bind a row-valued scalar subquery without collapsing its width to one.
+fn materialize_row_subquery(
+    db: &Arc<Database>,
+    txn: TxnView,
+    expr: &mut Expr,
+    width: usize,
+) -> Result<(), QueryError> {
+    let Expr::Subquery(subquery) = expr else {
+        unreachable!()
+    };
+    let response =
+        execute_expression_subquery(db, txn, *subquery.clone(), dml_subquery_registry())?
+            .materialize_preserving_precision()?;
+    let QueryResponse::ResultSet(result) = response else {
+        return Err(
+            crate::error::catalog::ER_NOT_SUPPORTED_YET.error("row subquery must return rows")
+        );
+    };
+    if result.columns.len() != width {
+        return Err(crate::engine::expr::operand_columns_error(width));
+    }
+    let values = if result.rows.len() > 1 {
+        crate::engine::expr::multiple_subquery_rows_value()?;
+        vec![Value::Null; width]
+    } else {
+        result
+            .rows
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| vec![Value::Null; width])
+    };
+    *expr = Expr::Tuple(
+        values
+            .into_iter()
+            .zip(&result.columns)
+            .map(|(value, column)| {
+                crate::engine::expr_type::typed_constant(
+                    literal_value_to_expr(value),
+                    column.column_type,
+                    &column.source,
+                )
+            })
+            .collect(),
+    );
+    Ok(())
+}
+
 pub(super) fn materialize_subqueries(
     db: &Arc<Database>,
     txn: TxnView,
@@ -3087,7 +3139,19 @@ pub(super) fn materialize_subqueries(
         Expr::Unary { expr: inner, .. } | Expr::IsNull(inner) | Expr::IsNotNull(inner) => {
             materialize_subqueries(db, txn, inner)?;
         }
-        Expr::Binary { left, right, .. } => {
+        Expr::Binary { left, op, right } => {
+            if crate::parser::boolean::is_comparison!(*op) {
+                if let (Expr::Tuple(items), Expr::Subquery(_)) = (&**left, &**right) {
+                    let width = items.len();
+                    materialize_subqueries(db, txn, left)?;
+                    return materialize_row_subquery(db, txn, right, width);
+                }
+                if let (Expr::Subquery(_), Expr::Tuple(items)) = (&**left, &**right) {
+                    let width = items.len();
+                    materialize_row_subquery(db, txn, left, width)?;
+                    return materialize_subqueries(db, txn, right);
+                }
+            }
             materialize_subqueries(db, txn, left)?;
             materialize_subqueries(db, txn, right)?;
         }
@@ -3519,10 +3583,7 @@ fn scalar_subquery_value(response: QueryResponse) -> Result<Value, QueryError> {
         ));
     }
     if result.rows.len() > 1 {
-        return Err(error(
-            crate::error::catalog::ER_SUBQUERY_NO_1_ROW,
-            "Subquery returns more than 1 row",
-        ));
+        return crate::engine::expr::multiple_subquery_rows_value();
     }
     Ok(result
         .rows

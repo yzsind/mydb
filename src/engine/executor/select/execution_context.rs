@@ -32,6 +32,7 @@ pub(in crate::engine::executor) struct ExecutionContext {
     session_context: Option<crate::engine::api::SessionContext>,
     zone_map_optimizer_enabled: bool,
     dml_expression: bool,
+    dml_ignore: bool,
     field_numeric_materialization: bool,
     optimizer_trace_context: Option<(u32, bool)>,
     ctes: HashMap<String, Arc<CteResult>>,
@@ -266,6 +267,7 @@ impl ExecutionContext {
             session_context: crate::engine::expr::current_session_context_snapshot(),
             zone_map_optimizer_enabled: crate::storage::schema::zone_map_optimizer_enabled(),
             dml_expression: crate::engine::expr::strict_dml_expression(),
+            dml_ignore: crate::storage::DmlIgnoreCoercionGuard::is_active(),
             field_numeric_materialization:
                 crate::engine::expr::field_numeric_materialization_active(),
             optimizer_trace_context: crate::engine::expr::current_optimizer_trace_context(),
@@ -444,6 +446,7 @@ impl ExecutionContext {
         let _dml_expression_scope = self
             .dml_expression
             .then(crate::engine::expr::DmlExpressionGuard::new);
+        let _dml_ignore_scope = crate::storage::DmlIgnoreCoercionGuard::new(self.dml_ignore);
         let _optimizer_trace_scope =
             self.optimizer_trace_context
                 .map(|(connection_id, enabled)| {

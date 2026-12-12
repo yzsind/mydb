@@ -281,6 +281,12 @@ fn build_context(
                 let col_lc = column.name.to_ascii_lowercase();
                 let combined = p.base + i;
                 qualified.insert((p.alias.clone(), col_lc.clone()), combined);
+                if !p.explicit_alias {
+                    qualified.insert(
+                        (p.storage_key.to_ascii_lowercase(), col_lc.clone()),
+                        combined,
+                    );
+                }
                 if ambiguous.contains(&col_lc) {
                     continue;
                 }

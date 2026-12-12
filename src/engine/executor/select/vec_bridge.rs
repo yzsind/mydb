@@ -3863,6 +3863,8 @@ fn query_projection_template(
                 };
                 if !matches!(lowered, VecResultProjection::Column(_)) {
                     source.canonical_metadata_name |= metadata_result;
+                    source.round_decimal_result |=
+                        crate::engine::expr::decimal_result_needs_shaping(expr);
                 }
                 output.push(PlanField {
                     meta: super::plan::intern_col_meta(ColMeta {

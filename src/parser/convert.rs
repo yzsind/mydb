@@ -9086,8 +9086,14 @@ fn assignment_column_with_qualifier(
         [ObjectNamePart::Identifier(table), ObjectNamePart::Identifier(column)] => {
             Ok((column.value.clone(), Some(table.value.clone())))
         }
+        [ObjectNamePart::Identifier(database), ObjectNamePart::Identifier(table), ObjectNamePart::Identifier(column)] => {
+            Ok((
+                column.value.clone(),
+                Some(format!("{}.{}", database.value, table.value)),
+            ))
+        }
         _ => Err(parse_error_at_zero(
-            "UPDATE assignment target must be column or table.column",
+            "UPDATE assignment target must be column, table.column or database.table.column",
         )),
     }
 }

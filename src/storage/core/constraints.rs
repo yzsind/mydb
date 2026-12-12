@@ -2747,6 +2747,23 @@ impl Drop for NonTransactionalCoercionGuard {
 }
 
 impl DmlIgnoreCoercionGuard {
+    /// Trigger bodies own their diagnostic policy; an enclosing IGNORE must
+    /// not turn a trigger failure into a successful write. Nested IGNORE
+    /// statements may enter their own scope and restore this suspended one.
+    pub(crate) fn suspend() -> impl Drop {
+        struct Restore(u32);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                DML_IGNORE_COERCION_DEPTH.with(|depth| depth.set(self.0));
+            }
+        }
+        Restore(DML_IGNORE_COERCION_DEPTH.with(|depth| depth.replace(0)))
+    }
+
+    pub(crate) fn is_active() -> bool {
+        DML_IGNORE_COERCION_DEPTH.with(|depth| depth.get() != 0)
+    }
+
     pub(crate) fn new(active: bool) -> Self {
         if active {
             DML_IGNORE_COERCION_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));

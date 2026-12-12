@@ -374,6 +374,7 @@ pub(super) fn execute_insert(
         }
     }
     let _dml_expression_guard = crate::engine::expr::DmlExpressionGuard::new();
+    let _ignore_coercion = crate::storage::DmlIgnoreCoercionGuard::new(stmt.ignore);
     if let Some(predicate) = &mut stmt.view_check_predicate {
         let table = db.table(&stmt.table)?;
         super::dml::prepare_view_check(db, txn, predicate, &table, stmt.target_alias.as_deref())?;
@@ -480,6 +481,7 @@ pub(super) fn execute_insert_borrowed(
     registry: &SessionRegistry,
 ) -> Result<QueryResponse, QueryError> {
     let _dml_expression_guard = crate::engine::expr::DmlExpressionGuard::new();
+    let _ignore_coercion = crate::storage::DmlIgnoreCoercionGuard::new(stmt.ignore);
     // The compiled target and its trigger eligibility have been revalidated
     // under statement MDL. Multi-row non-strict NULL repair still needs the
     // ordinary column-aware evaluator.

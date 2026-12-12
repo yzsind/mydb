@@ -7630,3 +7630,55 @@ fn audit_reports_binary_charset_set_is_not_a_binary_prefix_or_user_variable() {
     }
     parse_statement("SELECT BINARY 'x'").unwrap();
 }
+
+#[test]
+fn audit_p0p1_fields_options_accept_all_orders_and_reject_duplicates() {
+    let options = [
+        "TERMINATED BY ','",
+        "OPTIONALLY ENCLOSED BY '\"'",
+        "ESCAPED BY ''",
+    ];
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let fields = order.map(|i| options[i]).join(" ");
+        let sql = format!("LOAD DATA INFILE '/tmp/input' INTO TABLE t FIELDS {fields}");
+        let Statement::LoadData(ld) = parse_statement(&sql).unwrap() else {
+            panic!("{sql}")
+        };
+        assert_eq!(ld.field_terminated_by, ",");
+        assert_eq!(ld.field_enclosed_by, Some('"'));
+        assert!(ld.field_optionally_enclosed);
+        assert_eq!(ld.field_escaped_by, None);
+        let sql = format!("SELECT 1 INTO OUTFILE '/tmp/output' FIELDS {fields}");
+        let Statement::SelectIntoFile { options, .. } = parse_statement(&sql).unwrap() else {
+            panic!("{sql}")
+        };
+        assert_eq!(options.field_terminated_by, ",");
+        assert_eq!(options.field_enclosed_by, Some('"'));
+        assert!(options.field_optionally_enclosed);
+        assert_eq!(options.field_escaped_by, None);
+    }
+    for fields in [
+        "ESCAPED BY '' ESCAPED BY 'x'",
+        "ENCLOSED BY '' OPTIONALLY ENCLOSED BY ''",
+        "TERMINATED BY ',' TERMINATED BY ';'",
+        "ESCAPED BY 'ab'",
+        "OPTIONALLY BY ''",
+    ] {
+        for prefix in [
+            "LOAD DATA INFILE '/tmp/input' INTO TABLE t",
+            "SELECT 1 INTO OUTFILE '/tmp/output'",
+        ] {
+            assert!(
+                parse_statement(&format!("{prefix} FIELDS {fields}")).is_err(),
+                "{prefix}: {fields}"
+            );
+        }
+    }
+}

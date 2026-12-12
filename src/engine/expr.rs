@@ -2232,6 +2232,21 @@ impl Drop for DmlExpressionGuard {
     }
 }
 
+/// Recover scalar/row-subquery cardinality violations at the expression boundary: IGNORE
+/// substitutes NULL so surrounding functions/arithmetic still evaluate normally.
+pub(crate) fn multiple_subquery_rows_value() -> Result<Value, QueryError> {
+    let err = error(
+        crate::error::catalog::ER_SUBQUERY_NO_1_ROW,
+        "Subquery returns more than 1 row",
+    );
+    if crate::storage::DmlIgnoreCoercionGuard::is_active() {
+        crate::engine::api::push_statement_condition(crate::error::ConditionLevel::Warning, &err);
+        Ok(Value::Null)
+    } else {
+        Err(err)
+    }
+}
+
 #[cold]
 fn division_by_zero_value() -> Result<Value, QueryError> {
     let bits = session_temporal_sql_mode_bits();
@@ -2240,6 +2255,7 @@ fn division_by_zero_value() -> Result<Value, QueryError> {
     if (DML_EXPRESSION_STATE.with(|state| state.get().depth != 0)
         || strict_numeric_materialization_active())
         && strict
+        && !crate::storage::DmlIgnoreCoercionGuard::is_active()
         && session_div_zero_warns()
     {
         return Err(error(
