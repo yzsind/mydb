@@ -5520,13 +5520,15 @@ impl QueryEngine for StorageQueryEngine {
     ) -> Option<Result<QueryResponse, QueryError>> {
         let config = crate::util::workload::config();
         let cost = memo.workload_cost?;
+        let progress = workload_execution::transaction_progress(session);
         if !config.enabled
             || config.classify(Some(cost)) != crate::util::workload::Priority::High
             || !self.plan_cache_enabled
             || permit.is_some()
             || session.workload.is_some()
             || crate::util::workload::current().is_some()
-            || workload_execution::transaction_progress(session)
+            || session.xa_branch.is_some()
+            || session.has_explicit_table_locks()
             || !session.temp_tables.is_empty()
             || crate::engine::cbo::trace::optimizer_trace_setting_enabled(
                 &session.sysvars.optimizer_trace,
@@ -5557,12 +5559,13 @@ impl QueryEngine for StorageQueryEngine {
                 return None;
             }
         }
-        // No parking or worker handoff separates validation from execution.
-        // The runner still checks rights and revalidates under the granted MDL.
+        // Use the same progress bypass as queued dispatch for an existing
+        // writer. A fresh CPU request could park behind a reader of our locks.
+        // The runner still selects the transaction view and validates under MDL.
         let mut workload = workload_execution::ExecutionGuard::try_begin(
             session,
             crate::util::workload::Priority::High,
-            false,
+            progress,
         )?;
         if let Some(handle) = &session.cancel_handle {
             let handle = handle.session_handle_ref();

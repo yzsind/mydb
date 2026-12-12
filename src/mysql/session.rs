@@ -5981,12 +5981,23 @@ where
                     Err(err) => return self.write_stmt_execute_response(Err(err)).await,
                 }
             };
+            // A locking point read has already been rejected by the read-only
+            // compiler. Its DML runner rechecks the binding, authorization,
+            // catalog and current key on every invocation. Avoid probing the
+            // catalog and scheduling a second SELECT attempt on each execute.
+            let locking_point = matches!(
+                prepared.select_memo_state,
+                crate::engine::api::PreparedSelectMemoState::Ineligible
+            ) && matches!(
+                &prepared.dml_state,
+                crate::engine::api::PreparedDmlState::Ready(memo) if memo.locking_point_read.is_some()
+            );
             (
                 prepared.sql.clone(),
                 prepared.original_sql.clone(),
                 prepared.param_count,
                 prepared.parsed.is_some(),
-                matches!(prepared.parsed.as_deref(), Some(Statement::Select(_))),
+                !locking_point && matches!(prepared.parsed.as_deref(), Some(Statement::Select(_))),
                 matches!(prepared.parsed.as_deref(), Some(Statement::Graph(_))),
                 Arc::clone(&prepared.normalized_sql),
                 Arc::clone(&prepared.database),

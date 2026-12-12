@@ -363,6 +363,64 @@ fn workload_reuses_active_prepared_select_memo_until_its_dependencies_change() {
 }
 
 #[test]
+fn inline_prepared_read_reuses_writer_admission_and_sees_own_changes() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE stockroom (id INT PRIMARY KEY, qty INT)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO stockroom VALUES (1, 12), (2, NULL)")
+        .unwrap();
+    let mut session = SessionContext::default();
+    session.connection_id = 109;
+    let sql = "SELECT qty FROM stockroom WHERE id=?";
+    let parsed = engine.prepare_cached(&mut session, sql, 1).unwrap();
+    let mut state = crate::engine::api::PreparedSelectMemoState::default();
+    let first = engine
+        .execute_prepared_select(&mut session, &mut state, &parsed, sql, &[Value::Int(1)])
+        .unwrap()
+        .unwrap();
+    assert_eq!(rows_of(first), vec![vec![Value::Int(12)]]);
+    let crate::engine::api::PreparedSelectMemoState::Ready(mut memo) = state else {
+        panic!("expected a cached point lookup");
+    };
+    engine.execute_with_session(&mut session, "BEGIN").unwrap();
+    engine
+        .execute_with_session(&mut session, "UPDATE stockroom SET qty=9 WHERE id=1")
+        .unwrap();
+    session.workload_spare = session.workload.take();
+    let mut permit = None;
+    for (id, expected) in [(1, Value::Int(9)), (2, Value::Null)] {
+        let _catalog = engine.db.catalog_admission().try_read().unwrap();
+        let result = engine
+            .try_execute_prepared_select_inline(
+                &mut session,
+                &mut memo,
+                &parsed,
+                sql,
+                &[Value::Int(id)],
+                &mut permit,
+            )
+            .expect("an admitted writer can execute a warm read without queueing")
+            .unwrap();
+        assert_eq!(rows_of(result), vec![vec![expected]]);
+        assert!(permit.is_none());
+    }
+    engine
+        .execute_with_session(&mut session, "ROLLBACK")
+        .unwrap();
+    assert_eq!(
+        rows_of(
+            engine
+                .execute("SELECT qty FROM stockroom WHERE id=1")
+                .unwrap()
+        ),
+        vec![vec![Value::Int(12)]]
+    );
+}
+
+#[test]
 fn inline_prepared_select_retains_admission_on_mdl_retry_and_rejects_stale_memos() {
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_test_engine(dir.path());
