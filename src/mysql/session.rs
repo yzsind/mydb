@@ -6612,9 +6612,6 @@ where
             return None;
         }
         let parsed = entry.parsed.as_ref()?;
-        if self.engine.read_requires_worker(&self.context, parsed) {
-            return None;
-        }
         crate::engine::perf_events::with_prepared_statement_texts(texts, || {
             crate::engine::api::with_shared_result_metadata(|| {
                 self.engine.try_execute_prepared_select_inline(

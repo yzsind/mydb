@@ -1,4 +1,5 @@
 use super::super::*;
+pub(crate) mod point_join;
 use super::*;
 use crate::engine::expr_program::CompiledTableExpr;
 use crate::storage::{ProjectedReadPlan, RowDecodePlan};
@@ -120,6 +121,26 @@ pub(crate) fn compile_projected_point_lookup_operator(
             }
         }
     }
+    let table_alias = stmt.from.first().and_then(|from| from.alias.as_deref());
+    let result_columns = simple_result_columns(stmt, &table.schema, table_alias)
+        .ok()?
+        .into();
+    Some(compile_point_projection(
+        table,
+        index,
+        key,
+        &requested,
+        result_columns,
+    ))
+}
+
+fn compile_point_projection(
+    table: &PlanTable,
+    index: &IndexSchema,
+    key: &IndexKey,
+    requested: &[usize],
+    result_columns: Arc<[Column]>,
+) -> crate::engine::cache::ProjectedPointLookupOperator {
     let mut unique = Vec::with_capacity(requested.len());
     let mut output_map = Vec::with_capacity(requested.len());
     for column in requested.iter().copied() {
@@ -170,11 +191,7 @@ pub(crate) fn compile_projected_point_lookup_operator(
             columns: key_columns,
         }
     });
-    let table_alias = stmt.from.first().and_then(|from| from.alias.as_deref());
-    let result_columns = simple_result_columns(stmt, &table.schema, table_alias)
-        .ok()?
-        .into();
-    Some(crate::engine::cache::ProjectedPointLookupOperator {
+    crate::engine::cache::ProjectedPointLookupOperator {
         table: Arc::clone(&table.schema),
         index: index.clone(),
         key: key.clone(),
@@ -190,7 +207,7 @@ pub(crate) fn compile_projected_point_lookup_operator(
             projected_plan: ProjectedReadPlan::new(&columns, &table.schema),
             columns,
         },
-    })
+    }
 }
 
 /// Execute a compiled unique-point operator.  All structural work (plan-tree

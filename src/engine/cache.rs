@@ -1088,6 +1088,9 @@ pub struct ProjectedPointLookupOperator {
 #[derive(Debug)]
 pub enum CompiledOperator {
     ProjectedUniquePointLookup(Arc<ProjectedPointLookupOperator>),
+    ProjectedPointJoin(
+        Arc<crate::engine::executor::select::simple::point_join::ProjectedPointJoin>,
+    ),
     StreamingIndexPrefixSum,
     ProjectedIndexRangeOrMultiLookup,
     FusedScanFilterProjectLimit,
@@ -1105,6 +1108,12 @@ impl CompiledOperator {
             )
         {
             return Self::ProjectedUniquePointLookup(Arc::new(operator));
+        }
+
+        if let Some(join) =
+            crate::engine::executor::select::simple::point_join::compile(select, plan)
+        {
+            return Self::ProjectedPointJoin(Arc::new(join));
         }
 
         // Prefix cardinality estimates can be wrong. This kernel streams

@@ -5559,6 +5559,21 @@ impl QueryEngine for StorageQueryEngine {
                 return None;
             }
         }
+        // Apply the worker guard to the artifact selected for *this*
+        // binding. A plan switch can turn two bounded probes into a scan.
+        match memo.compiled.executable.as_ref() {
+            crate::engine::cache::CompiledOperator::ProjectedPointJoin(join) => {
+                if !join.can_run_inline(
+                    &self.db,
+                    &memo.presentation_select,
+                    &memo.compiled.semantic_select,
+                ) {
+                    return None;
+                }
+            }
+            _ if self.read_requires_worker(session, parsed) => return None,
+            _ => {}
+        }
         // Use the same progress bypass as queued dispatch for an existing
         // writer. A fresh CPU request could park behind a reader of our locks.
         // The runner still selects the transaction view and validates under MDL.
