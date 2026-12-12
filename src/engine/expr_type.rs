@@ -2083,16 +2083,19 @@ fn concatenation_octet_bound(value: &ExprType, result_collation: u16) -> Option<
     if !matches!(value.kind, ExprTypeKind::String { .. }) || target.charset == "binary" {
         return Some(bytes);
     }
-    let source = value
+    if let Some(source) = value
         .collation_id
-        .and_then(crate::charset::resolve_collation_id)?;
-    let utf8 = |charset| matches!(charset, "utf8mb3" | "utf8mb4");
-    if source.charset == target.charset || utf8(source.charset) && utf8(target.charset) {
-        return Some(bytes);
+        .and_then(crate::charset::resolve_collation_id)
+    {
+        let utf8 = |charset| matches!(charset, "utf8mb3" | "utf8mb4");
+        if source.charset == target.charset || utf8(source.charset) && utf8(target.charset) {
+            return Some(bytes);
+        }
     }
     // A source octet represents at most one character. Do not divide by its
     // maximum character width: ASCII literals and variable-width strings may
-    // use fewer bytes per character. Unknown capacities keep the unbounded path.
+    // use fewer bytes per character. Missing charset metadata still has this
+    // safe bound; unknown capacities above keep the unbounded path.
     Some(bytes.saturating_mul(u32::from(target_width)))
 }
 
