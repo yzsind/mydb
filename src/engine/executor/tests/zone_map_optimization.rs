@@ -308,6 +308,90 @@ fn timestamp_payload_predicate_output_reuse_is_initialized() {
 }
 
 #[test]
+fn date_payload_half_open_ranges_match_scalar_and_preserve_projected_values() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    let mut session = SessionContext::default();
+    engine
+        .execute_with_session(&mut session, "SET sql_mode=''")
+        .unwrap();
+    engine.execute("CREATE TABLE calendar_payload(id INT, d DATE, amount DECIMAL(18,4), note VARCHAR(30)) ZONE_MAP=ON").unwrap();
+    engine.execute_with_session(&mut session, "INSERT INTO calendar_payload VALUES (1,NULL,1.0000,'null'),(2,'0000-00-00',2.0000,'zero'),(3,'2020-00-15',3.0000,'tagged'),(4,'1995-12-31',4.0000,'before'),(5,'1996-01-01',5.2500,'low'),(6,'1996-02-29',6.1250,'leap'),(7,'1996-03-31',7.0000,'last'),(8,'1996-04-01',8.0000,'high')").unwrap();
+    engine.execute("ANALYZE TABLE calendar_payload").unwrap();
+    let table = engine.database().table("test.calendar_payload").unwrap();
+    let rows = engine
+        .database()
+        .scan_rows(
+            &table.qualified_name(),
+            crate::storage::TxnView::read_only(
+                u64::MAX,
+                crate::storage::IsolationLevel::ReadCommitted,
+            ),
+        )
+        .unwrap();
+    let hits = &crate::engine::executor::select::vec_bridge::NATIVE_TEMPORAL_RANGE_DECODE_HITS;
+    let before = hits.load(std::sync::atomic::Ordering::Relaxed);
+    for predicate in [
+        "d >= '1996-01-01' AND d < '1996-04-01'",
+        "'1996-04-01' > d AND '1996-01-01' <= d",
+        "d > '1996-02-28' AND d <= '1996-02-29'",
+        "d >= '1996-04-01' AND d < '1996-01-01'",
+        "d BETWEEN '0000-00-00' AND '2020-01-01'",
+        "d BETWEEN NULL AND '1996-04-01'",
+    ] {
+        let expression = crate::parser::parse_expr_fragment(predicate).unwrap();
+        let expected = crate::engine::expr::with_session_expr_info(&session, || {
+            rows.iter()
+                .filter(|row| {
+                    crate::engine::expr::eval_bool(&expression, &table, &row.values).unwrap()
+                })
+                .map(|row| {
+                    row.values
+                        .iter()
+                        .map(Value::to_display_string)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        });
+        let mut run = |sql: &str| {
+            crate::engine::executor::vec::config::with_vec_mode(
+                crate::engine::executor::vec::config::VecMode::On,
+                || result_rows(engine.execute_with_session(&mut session, sql).unwrap()),
+            )
+        };
+        for hint in ["ZONE_MAP", "NO_ZONE_MAP"] {
+            let sql = format!("SELECT /*+ NO_PARALLEL {hint}(calendar_payload) */ id,d,amount,note FROM calendar_payload WHERE {predicate} ORDER BY id");
+            let actual = run(&sql);
+            assert_eq!(
+                actual
+                    .iter()
+                    .map(|row| row.iter().map(Value::to_display_string).collect::<Vec<_>>())
+                    .collect::<Vec<_>>(),
+                expected,
+                "{sql}"
+            );
+            let sql = format!("SELECT /*+ NO_PARALLEL {hint}(calendar_payload) */ d FROM calendar_payload WHERE {predicate} ORDER BY id");
+            let actual = run(&sql);
+            assert_eq!(
+                actual
+                    .iter()
+                    .map(|row| row[0].to_display_string())
+                    .collect::<Vec<_>>(),
+                expected
+                    .iter()
+                    .map(|row| row[1].clone())
+                    .collect::<Vec<_>>(),
+                "reused predicate lane: {sql}"
+            );
+        }
+    }
+    assert!(
+        hits.load(std::sync::atomic::Ordering::Relaxed) > before,
+        "DATE half-open predicates must use the native decode path"
+    );
+}
+
+#[test]
 fn temporal_typed_ranges_match_scalar_oracle_at_microsecond_boundaries() {
     let dir = tempfile::tempdir_in("/tmp/mydb").unwrap();
     let engine = open_test_engine(dir.path());
@@ -338,6 +422,8 @@ fn temporal_typed_ranges_match_scalar_oracle_at_microsecond_boundaries() {
         )
         .unwrap();
     for predicate in [
+        "dt > '9999-12-31 23:59:59.999998' AND dt <= '9999-12-31 23:59:59.999999'",
+        "tm > '-00:00:00.000001' AND tm < '00:00:00.000001'",
         "dt BETWEEN '9999-12-31 23:59:59.999998' AND '9999-12-31 23:59:59.999998'",
         "dt >= '9999-12-31 23:59:59.999999'",
         "'9999-12-31 23:59:59.999999' = dt",

@@ -869,7 +869,7 @@ impl Database {
     /// its predicate scratch. Both callbacks receive the same pinned row
     /// payload and historical versions retain the value-mode fallback.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn scan_rows_payloads_predicate_first_storage_streaming_range(
+    pub(crate) fn scan_rows_payloads_predicate_first_storage_streaming_range<P, V>(
         &self,
         table: &TableSchema,
         storage_id: u64,
@@ -880,9 +880,13 @@ impl Database {
         page_lo: u64,
         page_hi: u64,
         scratch: &mut DirectScanScratch,
-        predicate: &mut dyn for<'a> FnMut(PayloadStreamHit<'a>) -> Result<bool, QueryError>,
-        visit: &mut dyn for<'a> FnMut(PayloadStreamHit<'a>) -> Result<(), QueryError>,
-    ) -> Result<(), QueryError> {
+        predicate: &mut P,
+        visit: &mut V,
+    ) -> Result<(), QueryError>
+    where
+        P: for<'a> FnMut(PayloadStreamHit<'a>) -> Result<bool, QueryError>,
+        V: for<'a> FnMut(PayloadStreamHit<'a>) -> Result<(), QueryError>,
+    {
         self.check_primary_read_view(table, txn)?;
         let scan_policy = self.scan_cache_policy_for_table(table)?;
         let examined = crate::engine::perf_events::RowsExaminedBatch::new();

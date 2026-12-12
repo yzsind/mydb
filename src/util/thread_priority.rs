@@ -1,22 +1,42 @@
-//! Scheduling hints for background threads that must yield CPU to request
-//! workers.
+//! Scheduling hints for query workers and background maintenance.
+
+#[cfg(target_os = "macos")]
+fn macos_query_qos(
+    priority: crate::util::workload::Priority,
+    competing: bool,
+) -> (libc::qos_class_t, i32) {
+    use crate::util::workload::Priority;
+    // BACKGROUND also throttles disk I/O and favors efficiency cores. A
+    // transient admission competitor must not impose that policy for an
+    // entire foreground scan or on helpers inheriting the parent's QoS.
+    // Preserve CPU ordering within DEFAULT without changing the I/O class.
+    match priority {
+        Priority::High => (libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0),
+        Priority::Normal => (libc::qos_class_t::QOS_CLASS_DEFAULT, 0),
+        Priority::Low => (
+            libc::qos_class_t::QOS_CLASS_DEFAULT,
+            if competing { -5 } else { 0 },
+        ),
+    }
+}
 
 /// Apply a cost class only to a newly created query helper. Reused blocking
 /// workers and connection reactors must never use this API: Linux cannot
 /// reliably raise an unprivileged thread's niceness back after a LOW task.
 pub(crate) fn set_native_query_priority(priority: crate::util::workload::Priority) {
+    #[cfg(not(target_os = "macos"))]
     use crate::util::workload::Priority;
-    if priority != Priority::High && !crate::util::workload::higher_priority_demand(priority) {
+    let competing = crate::util::workload::higher_priority_demand(priority);
+    #[cfg(not(target_os = "macos"))]
+    if priority != Priority::High && !competing {
         return;
     }
     #[cfg(target_os = "macos")]
     unsafe {
-        let qos = match priority {
-            Priority::High => libc::qos_class_t::QOS_CLASS_USER_INITIATED,
-            Priority::Normal => libc::qos_class_t::QOS_CLASS_UTILITY,
-            Priority::Low => libc::qos_class_t::QOS_CLASS_BACKGROUND,
-        };
-        libc::pthread_set_qos_class_self_np(qos, 0);
+        // A fresh helper can inherit a background parent even after the
+        // competing request has finished. Always establish its query class.
+        let (qos, relative) = macos_query_qos(priority, competing);
+        libc::pthread_set_qos_class_self_np(qos, relative);
     }
     #[cfg(target_os = "linux")]
     unsafe {
@@ -40,6 +60,77 @@ pub(crate) fn set_native_query_priority(priority: crate::util::workload::Priorit
             Priority::Low => THREAD_PRIORITY_LOWEST,
         };
         SetThreadPriority(GetCurrentThread(), value);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod query_qos_tests {
+    use crate::util::workload::{Priority, Ticket};
+
+    fn qos() -> (u32, i32) {
+        let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
+        let mut relative = 0;
+        assert_eq!(
+            unsafe {
+                libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut relative)
+            },
+            0
+        );
+        (class as u32, relative)
+    }
+
+    #[test]
+    fn native_query_helpers_do_not_inherit_background_io_throttling() {
+        crate::util::thread_spawn::spawn(|| {
+            assert!(!crate::util::workload::higher_priority_demand(
+                Priority::Low
+            ));
+            assert_eq!(
+                unsafe {
+                    libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0)
+                },
+                0
+            );
+            super::set_native_query_priority(Priority::Low);
+            assert_eq!(
+                qos().0 as u32,
+                libc::qos_class_t::QOS_CLASS_DEFAULT as u32,
+                "a foreground query must clear inherited background disk throttling"
+            );
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn query_cost_priority_preserves_default_io_class_and_restores_pool_worker() {
+        let high = Ticket::new(Priority::High, false);
+        let _high = high.acquire_sync(|| Ok(())).unwrap();
+        crate::util::thread_spawn::spawn(|| {
+            super::initialize_query_worker_priority();
+            let original = qos();
+            {
+                let _scope = super::query_priority_scope(Priority::Low);
+                let low = qos();
+                assert_eq!(low.0 as u32, libc::qos_class_t::QOS_CLASS_DEFAULT as u32);
+                assert!(
+                    low.1 < original.1,
+                    "LOW retains a lower CPU scheduling offset"
+                );
+            }
+            assert_eq!(qos(), original);
+            let native = crate::util::thread_spawn::spawn(|| {
+                super::set_native_query_priority(Priority::Low);
+                qos()
+            })
+            .join()
+            .unwrap();
+            assert_eq!(native.0 as u32, libc::qos_class_t::QOS_CLASS_DEFAULT as u32);
+            assert!(native.1 < original.1);
+            assert_eq!(qos(), original, "a fresh helper must not demote its caller");
+        })
+        .join()
+        .unwrap();
     }
 }
 
@@ -140,15 +231,11 @@ pub(crate) fn query_priority_scope(
         let mut relative = 0;
         let mut old = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
         let status = libc::pthread_get_qos_class_np(libc::pthread_self(), &mut old, &mut relative);
-        let desired = if priority == crate::util::workload::Priority::Low {
-            libc::qos_class_t::QOS_CLASS_BACKGROUND
-        } else {
-            libc::qos_class_t::QOS_CLASS_UTILITY
-        };
+        let (desired, desired_relative) = macos_query_qos(priority, true);
         let changed = status == 0
             && old as u32 != libc::qos_class_t::QOS_CLASS_UNSPECIFIED as u32
-            && old as u32 != desired as u32
-            && libc::pthread_set_qos_class_self_np(desired, 0) == 0;
+            && (old as u32 != desired as u32 || relative != desired_relative)
+            && libc::pthread_set_qos_class_self_np(desired, desired_relative) == 0;
         return QueryPriorityScope {
             old: changed.then_some((old, relative)),
         };
@@ -202,7 +289,7 @@ mod task_scope_tests {
         crate::util::thread_spawn::spawn(|| {
             super::initialize_query_worker_priority();
             #[cfg(target_os = "macos")]
-            fn policy() -> u32 {
+            fn policy() -> (u32, i32) {
                 let mut qos = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
                 let mut relative = 0;
                 assert_eq!(
@@ -215,7 +302,7 @@ mod task_scope_tests {
                     },
                     0
                 );
-                qos as u32
+                (qos as u32, relative)
             }
             #[cfg(target_os = "linux")]
             fn policy() -> i32 {
@@ -225,7 +312,10 @@ mod task_scope_tests {
             let unwind = std::panic::catch_unwind(|| {
                 let _scope = super::query_priority_scope(Priority::Low);
                 #[cfg(target_os = "macos")]
-                assert_eq!(policy(), libc::qos_class_t::QOS_CLASS_BACKGROUND as u32);
+                {
+                    assert_eq!(policy().0, libc::qos_class_t::QOS_CLASS_DEFAULT as u32);
+                    assert!(policy().1 < original.1);
+                }
                 #[cfg(target_os = "linux")]
                 assert_eq!(policy(), libc::SCHED_BATCH);
                 panic!("controlled task failure");

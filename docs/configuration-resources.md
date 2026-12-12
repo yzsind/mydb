@@ -683,6 +683,14 @@ running statement. Network AI/HTTP calls retain their LOW fallback identity
 and use the existing provider/coordinator concurrency budgets independently of
 the CPU execution gate.
 
+On macOS, query hints use `USER_INITIATED` QoS for HIGH and `DEFAULT` for
+NORMAL/LOW. Under higher-class demand, LOW uses a negative relative CPU
+priority within `DEFAULT`, retaining ordinary I/O eligibility. Fresh native
+helpers reset inherited background QoS before executing query work. Reused
+workers restore both the previous QoS class and relative priority when the
+task completes or unwinds. Cost classes, admission limits and dispatch weights
+are independent of these best-effort operating-system hints.
+
 Parallel operators and nested execution share their statement's identity.
 Multi-statement packets normally admit each child separately. Eligible
 homogeneous point UPDATEs in an implicit transaction can share one admission and

@@ -474,7 +474,7 @@ pub(crate) static RUNTIME_RANGE_ZONE_PRUNE_HITS: std::sync::atomic::AtomicU64 =
 pub(crate) static NATIVE_TEMPORAL_RANGE_DECODE_HITS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-/// Compare native microseconds directly. Matching rows can also materialize
+/// Compare native epoch days or microseconds directly. Matching rows can also materialize
 /// the same lane for output reuse; rejecting rows allocate no value scratch.
 pub(super) struct NativeTemporalRangeDecodeSink {
     pub(super) range: crate::engine::executor::select::plan::NativeTemporalRange,
@@ -513,6 +513,7 @@ impl NativeTemporalRangeDecodeSink {
         }
         let micros = self.micros?;
         Some(match self.range.kind {
+            NativeTemporalKind::Date => PredicateValue::Date(i32::try_from(micros).ok()?),
             NativeTemporalKind::Timestamp => PredicateValue::Timestamp(micros),
             NativeTemporalKind::DateTime => PredicateValue::DateTime(micros),
             NativeTemporalKind::Time => PredicateValue::Time(micros),
@@ -531,6 +532,11 @@ impl NativeTemporalRangeDecodeSink {
         }
         if kind == crate::engine::executor::select::plan::NativeTemporalKind::DateTime
             && crate::types::decode_tagged_datetime(micros).is_some()
+        {
+            return self.reject_other();
+        }
+        if kind == crate::engine::executor::select::plan::NativeTemporalKind::Date
+            && crate::types::decode_tagged_date(micros as i32).is_some()
         {
             return self.reject_other();
         }
@@ -559,6 +565,13 @@ impl crate::storage::RowDecodeSink for NativeTemporalRangeDecodeSink {
             micros,
         );
     }
+    fn put_date(&mut self, col: usize, days: i32) {
+        self.put_native(
+            col,
+            crate::engine::executor::select::plan::NativeTemporalKind::Date,
+            i64::from(days),
+        );
+    }
     fn put_datetime(&mut self, col: usize, micros: i64) {
         self.put_native(
             col,
@@ -574,7 +587,7 @@ impl crate::storage::RowDecodeSink for NativeTemporalRangeDecodeSink {
         );
     }
 
-    reject_decode_lanes!(reject_other; put_i64, put_u64, put_f32, put_f64, put_decimal_compact, put_decimal_wide, put_date, put_year, put_bytes, put_string, put_json, put_geometry, put_vector, put_value);
+    reject_decode_lanes!(reject_other; put_i64, put_u64, put_f32, put_f64, put_decimal_compact, put_decimal_wide, put_year, put_bytes, put_string, put_json, put_geometry, put_vector, put_value);
 }
 
 #[cfg(test)]
@@ -587,6 +600,7 @@ mod native_temporal_range_tests {
     #[test]
     fn native_temporal_range_output_cache_keeps_the_exact_lane() {
         for kind in [
+            NativeTemporalKind::Date,
             NativeTemporalKind::Timestamp,
             NativeTemporalKind::DateTime,
             NativeTemporalKind::Time,
@@ -606,13 +620,16 @@ mod native_temporal_range_tests {
             assert_eq!(sink.finish(), Some(true));
             assert!(matches!(
                 (kind, sink.materialized_value()),
-                (
-                    NativeTemporalKind::Timestamp,
-                    Some(PredicateValue::Timestamp(150))
-                ) | (
-                    NativeTemporalKind::DateTime,
-                    Some(PredicateValue::DateTime(150))
-                ) | (NativeTemporalKind::Time, Some(PredicateValue::Time(150)))
+                (NativeTemporalKind::Date, Some(PredicateValue::Date(150)))
+                    | (
+                        NativeTemporalKind::Timestamp,
+                        Some(PredicateValue::Timestamp(150))
+                    )
+                    | (
+                        NativeTemporalKind::DateTime,
+                        Some(PredicateValue::DateTime(150))
+                    )
+                    | (NativeTemporalKind::Time, Some(PredicateValue::Time(150)))
             ));
             sink.put_null(0);
             assert_eq!(sink.finish(), Some(false));
@@ -928,42 +945,6 @@ impl BatchOperator for FilteredStorageBatchStream {
                         predicate_cache_typed.set(false);
                         match hit {
                             crate::storage::PayloadStreamHit::Payload(payload) => {
-                                if let Some(range) = temporal_range {
-                                    let mut sink = NativeTemporalRangeDecodeSink::new(range);
-                                    let fast = crate::storage::decode_row_into_sink_fast(
-                                        payload.payload,
-                                        payload.codec,
-                                        payload.layout_id,
-                                        payload.plan,
-                                        &mut sink,
-                                        payload.has_external,
-                                    )?;
-                                    if fast {
-                                        if let Some(keep) = sink.finish() {
-                                            let cache_ready = if keep && reuse_predicate_output {
-                                                if let Some(value) = sink.materialized_value() {
-                                                    typed_values.borrow_mut()[0] = value;
-                                                    predicate_cache_typed.set(true);
-                                                    true
-                                                } else {
-                                                    // Retain the complete decoder if a future lane
-                                                    // cannot satisfy the output cache contract.
-                                                    false
-                                                }
-                                            } else {
-                                                true
-                                            };
-                                            if cache_ready {
-                                                #[cfg(test)]
-                                                NATIVE_TEMPORAL_RANGE_DECODE_HITS.fetch_add(
-                                                    1,
-                                                    std::sync::atomic::Ordering::Relaxed,
-                                                );
-                                                return Ok(keep);
-                                            }
-                                        }
-                                    }
-                                }
                                 if !reuse_predicate_output && self.runtime_probes.is_empty() {
                                     if let Some(decoded) = &self.decoded {
                                         let mut sink = crate::engine::executor::select::parallel::DecodedPredicateSink::new(
@@ -1134,20 +1115,76 @@ impl BatchOperator for FilteredStorageBatchStream {
                         output.finish_row()?;
                         Ok(())
                     };
-                self.db
-                    .scan_rows_payloads_predicate_first_storage_streaming_range(
-                        &self.table.schema,
-                        task.storage_id,
-                        self.txn,
-                        &self.predicate_columns,
-                        &self.all_cols,
-                        payload_output_columns,
-                        task.page_lo,
-                        task.page_hi,
-                        &mut self.direct_scratch,
-                        &mut on_predicate,
-                        &mut on_output,
-                    )?;
+                // Keep the common fixed temporal lane separate from the
+                // general expression callback so the storage row loop can
+                // inline it without carrying every scalar/runtime-filter path.
+                let mut native_rows = 0u64;
+                if let Some(range) = temporal_range {
+                    let mut native_predicate =
+                        |hit: crate::storage::PayloadStreamHit<'_>| -> Result<bool, QueryError> {
+                            if let crate::storage::PayloadStreamHit::Payload(payload) = &hit {
+                                let mut sink = NativeTemporalRangeDecodeSink::new(range);
+                                let fast = payload.plan.decode_single_temporal_into_sink(
+                                    payload.payload,
+                                    payload.layout_id,
+                                    &mut sink,
+                                    payload.has_external,
+                                )?;
+                                if fast {
+                                    if let Some(keep) = sink.finish() {
+                                        let value = if keep && reuse_predicate_output {
+                                            sink.materialized_value()
+                                        } else {
+                                            None
+                                        };
+                                        if !keep || !reuse_predicate_output || value.is_some() {
+                                            predicate_cache_typed.set(false);
+                                            if let Some(value) = value {
+                                                typed_values.borrow_mut()[0] = value;
+                                                predicate_cache_typed.set(true);
+                                            }
+                                            native_rows = native_rows.saturating_add(1);
+                                            #[cfg(test)]
+                                            NATIVE_TEMPORAL_RANGE_DECODE_HITS
+                                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                            return Ok(keep);
+                                        }
+                                    }
+                                }
+                            }
+                            on_predicate(hit)
+                        };
+                    self.db
+                        .scan_rows_payloads_predicate_first_storage_streaming_range(
+                            &self.table.schema,
+                            task.storage_id,
+                            self.txn,
+                            &self.predicate_columns,
+                            &self.all_cols,
+                            payload_output_columns,
+                            task.page_lo,
+                            task.page_hi,
+                            &mut self.direct_scratch,
+                            &mut native_predicate,
+                            &mut on_output,
+                        )?;
+                } else {
+                    self.db
+                        .scan_rows_payloads_predicate_first_storage_streaming_range(
+                            &self.table.schema,
+                            task.storage_id,
+                            self.txn,
+                            &self.predicate_columns,
+                            &self.all_cols,
+                            payload_output_columns,
+                            task.page_lo,
+                            task.page_hi,
+                            &mut self.direct_scratch,
+                            &mut on_predicate,
+                            &mut on_output,
+                        )?;
+                }
+                evaluated_rows = evaluated_rows.saturating_add(native_rows);
             }
             crate::engine::executor::select::plan::flush_runtime_filter_rejections(
                 &self.runtime_probes,

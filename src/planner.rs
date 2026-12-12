@@ -4675,6 +4675,19 @@ struct CoalescedRewrite {
     qualified: HashMap<(String, String), Expr>,
 }
 
+pub(crate) fn select_has_join_using_natural(select: &Select) -> bool {
+    select
+        .joins
+        .iter()
+        .any(|join| join.natural || !join.using_columns.is_empty())
+        || select
+            .derived
+            .iter()
+            .chain(select.joins.iter().filter_map(|join| join.derived.as_ref()))
+            .filter_map(SubQuery::as_select)
+            .any(select_has_join_using_natural)
+}
+
 /// Resolve MySQL `JOIN ... USING (...)` and `NATURAL ... JOIN` once table
 /// schemas are known. The parser cannot do this because `NATURAL` needs
 /// the left/right column sets, and `USING` changes both the join predicate
@@ -4691,10 +4704,31 @@ pub fn resolve_join_using_natural(db: &Database, select: &mut Select) -> Result<
             resolve_join_using_natural(db, derived)?;
         }
     }
-    if !select
-        .joins
-        .iter()
-        .any(|join| join.natural || !join.using_columns.is_empty())
+    // An unaliased join group publishes its merged columns in this query
+    // block too. Leaving the enclosing wildcard unbound makes a view/derived
+    // scope concatenate the leaf schemas and report duplicate output names.
+    let nested_coalescing_join = select
+        .from
+        .first()
+        .map(|table| (table, select.derived.as_ref()))
+        .into_iter()
+        .chain(
+            select
+                .joins
+                .iter()
+                .map(|join| (&join.table, join.derived.as_ref())),
+        )
+        .any(|(table, derived)| {
+            table.name == "$nested_join_preserve"
+                && derived
+                    .and_then(SubQuery::as_select)
+                    .is_some_and(select_has_join_using_natural)
+        });
+    if !nested_coalescing_join
+        && !select
+            .joins
+            .iter()
+            .any(|join| join.natural || !join.using_columns.is_empty())
     {
         return Ok(());
     }
@@ -4713,11 +4747,12 @@ pub fn resolve_join_using_natural(db: &Database, select: &mut Select) -> Result<
         outer: None,
     };
     let mut output = join_source_output_columns(db, base, select.derived.as_ref(), None)?;
-    let mut has_coalescing_join = false;
+    let mut has_coalescing_join = output.iter().any(|column| column.coalesced);
 
     for join in &mut select.joins {
         let outer = join.lateral.then_some(&preceding_scope);
         let right = join_source_output_columns(db, &join.table, join.derived.as_ref(), outer)?;
+        has_coalescing_join |= right.iter().any(|column| column.coalesced);
         let right_scope = scope_table_for_ref(db, &join.table, join.derived.as_ref(), outer, true)?;
         preceding_scope.tables.push(right_scope);
         let using_columns = if join.natural {
@@ -4726,9 +4761,9 @@ pub fn resolve_join_using_natural(db: &Database, select: &mut Select) -> Result<
             ordered_using_columns(&output, &join.using_columns)
         };
 
-        let left_rewrite = coalesced_rewrite_map(&output);
+        let input_rewrite = coalesced_rewrite_map(output.iter().chain(&right));
         if let Some(condition) = join.condition.as_mut() {
-            rewrite_coalesced_identifiers(db, condition, &left_rewrite);
+            rewrite_coalesced_identifiers(db, condition, &input_rewrite);
         }
 
         if using_columns.is_empty() {
@@ -4756,7 +4791,7 @@ pub fn resolve_join_using_natural(db: &Database, select: &mut Select) -> Result<
         };
     }
 
-    let rewrite = coalesced_rewrite_map(&output);
+    let rewrite = coalesced_rewrite_map(output.iter());
     rewrite_select_level_coalesced_identifiers(
         db,
         select,
@@ -5008,13 +5043,15 @@ fn merged_qualifiers(columns: &[&JoinOutputColumn]) -> Vec<String> {
     out
 }
 
-fn coalesced_rewrite_map(columns: &[JoinOutputColumn]) -> CoalescedRewrite {
+fn coalesced_rewrite_map<'a>(
+    columns: impl Iterator<Item = &'a JoinOutputColumn> + Clone,
+) -> CoalescedRewrite {
     let mut counts: HashMap<String, usize> = HashMap::new();
-    for col in columns {
+    for col in columns.clone() {
         *counts.entry(col.name.to_ascii_lowercase()).or_default() += 1;
     }
     let mut rewrite = CoalescedRewrite::default();
-    for col in columns.iter().filter(|col| col.coalesced) {
+    for col in columns.filter(|col| col.coalesced) {
         let column_key = col.name.to_ascii_lowercase();
         if counts.get(&column_key).copied() == Some(1) {
             rewrite.unqualified.insert(column_key, col.expr.clone());

@@ -2789,15 +2789,21 @@ fn source_column_for_expr<'a>(
         Expr::CompoundIdentifier(parts) if parts.len() >= 2 => {
             let qualifier = &parts[parts.len() - 2];
             let column_name = parts.last()?;
-            sources
-                .iter()
-                .find(|source| source.alias.eq_ignore_ascii_case(qualifier))
-                .and_then(|source| {
-                    source
-                        .columns
-                        .iter()
-                        .find(|column| column.name.eq_ignore_ascii_case(column_name))
+            let mut matches = sources.iter().flat_map(|source| {
+                source.columns.iter().filter(move |column| {
+                    column.name.eq_ignore_ascii_case(column_name)
+                        && if source.table_name == "$nested_join_preserve" {
+                            // Match the same leaf namespace as the runtime
+                            // PlanRow; losing provenance here breaks another
+                            // enclosing group after its wildcard is bound.
+                            column.source.table.eq_ignore_ascii_case(qualifier)
+                        } else {
+                            source.alias.eq_ignore_ascii_case(qualifier)
+                        }
                 })
+            });
+            let first = matches.next()?;
+            matches.next().is_none().then_some(first)
         }
         _ => None,
     }
@@ -5063,11 +5069,7 @@ pub(super) fn describe_statement_columns<'q>(
         crate::parser::QueryRef::Select(stmt) => {
             // Bind query-block names once at the PREPARE boundary. Metadata
             // recursion alone must retain its caller's LATERAL/outer scope.
-            if stmt
-                .joins
-                .iter()
-                .any(|join| join.natural || !join.using_columns.is_empty())
-            {
+            if planner::select_has_join_using_natural(stmt) {
                 let mut bound = stmt.clone();
                 planner::resolve_join_using_natural(db, &mut bound)?;
                 for join in &mut bound.joins {
@@ -5409,19 +5411,19 @@ pub(super) fn describe_select_columns(
 ) -> Result<Vec<Column>, QueryError> {
     // USING/NATURAL publish merged columns. Bind that projection before any
     // metadata-only shortcut concatenates the independent source fields.
-    if stmt
-        .joins
-        .iter()
-        .any(|join| join.natural || !join.using_columns.is_empty())
-    {
+    if planner::select_has_join_using_natural(stmt) {
         let mut described = stmt.clone();
         crate::planner::resolve_join_using_natural(db, &mut described)?;
         for join in &mut described.joins {
             join.natural = false;
             join.using_columns.clear();
         }
-        return describe_select_columns(db, &described);
+        return describe_bound_select_columns(db, &described);
     }
+    describe_bound_select_columns(db, stmt)
+}
+
+fn describe_bound_select_columns(db: &Database, stmt: &Select) -> Result<Vec<Column>, QueryError> {
     planner::validate_outer_aggregate_nesting(db, stmt)?;
     // Metadata fast paths must apply the same DISTINCT/ORDER BY binding rules
     // as execution, without running the query or costing a physical plan.
