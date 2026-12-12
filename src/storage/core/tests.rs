@@ -16224,6 +16224,88 @@ fn row_lock_waiters_are_served_before_newcomers() {
 }
 
 #[test]
+fn uncontended_sharded_row_grants_do_not_enter_waiter_latches() {
+    if !row_lock_sharding_enabled() || !row_lock_direct_wake_enabled() {
+        return;
+    }
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let db = Arc::new(open_memory_test_db(dir.path()));
+    let txn = db.begin_txn().unwrap().txn_id;
+    let row = RowId::new(4, 5);
+    let registration = db.row_lock_parkers.shard(txn).lock().unwrap();
+    let generation = db.row_lock_signals.shards[RowLockSignals::shard_index_for(row)]
+        .counter
+        .lock()
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker_db = Arc::clone(&db);
+    let worker = std::thread::spawn(move || {
+        tx.send(worker_db.acquire_row_lock_blocking(txn, 9, row, LockMode::Exclusive))
+            .unwrap();
+    });
+    let grant = rx.recv_timeout(Duration::from_secs(1));
+    drop(generation);
+    drop(registration);
+    worker.join().unwrap();
+    db.rollback_txn(txn).unwrap();
+    grant.unwrap().unwrap();
+}
+
+#[test]
+fn unique_key_parking_only_arms_the_signal_it_uses() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let db = Arc::new(open_memory_test_db(dir.path()));
+    let owner = db.begin_txn().unwrap().txn_id;
+    let waiter = db.begin_txn().unwrap().txn_id;
+    let key = IndexKey::from(vec![KeyPart::Int(55)]);
+    db.lock_unique_keys_nonblocking(owner, vec![(9, "uk", key.clone())])
+        .unwrap();
+    let worker_db = Arc::clone(&db);
+    let worker =
+        std::thread::spawn(move || worker_db.check_unique_key_lock_blocking(waiter, 9, "uk", &key));
+    let direct = row_lock_direct_wake_enabled();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut registered = false;
+    let mut broadcasts = false;
+    let unrelated = RowId::new(42, 1);
+    let signal = db.row_lock_signals.snapshot(unrelated);
+    while Instant::now() < deadline {
+        if matches!(
+            db.process_lock_wait_resource(waiter),
+            Some(LockWaitResource::Unique(_))
+        ) {
+            registered = true;
+            db.notify_lock_waiters_for_rows([(7, unrelated)]);
+            broadcasts |= db.lock_wait_waiters.load(Ordering::SeqCst) != 0;
+            if broadcasts || (direct && db.row_lock_signals.snapshot(unrelated) != signal) {
+                break;
+            }
+            if direct {
+                std::thread::sleep(Duration::from_millis(2));
+                broadcasts |= db.lock_wait_waiters.load(Ordering::SeqCst) != 0;
+                break;
+            }
+        }
+        std::thread::yield_now();
+    }
+    let unrelated_changed = db.row_lock_signals.snapshot(unrelated) != signal;
+    db.commit_txn(owner).unwrap();
+    assert!(worker.join().unwrap().unwrap());
+    db.rollback_txn(waiter).unwrap();
+    assert!(registered);
+    assert_eq!(broadcasts, !direct);
+    assert!(!unrelated_changed);
+    assert_eq!(db.row_lock_parkers.registered_rows(), 0);
+    assert!(!db
+        .row_lock_parkers
+        .shard(waiter)
+        .lock()
+        .unwrap()
+        .contains_key(&waiter));
+    assert_eq!(db.lock_wait_waiters.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn non_row_lock_notification_does_not_wake_row_parker() {
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(open_memory_test_db(dir.path()));

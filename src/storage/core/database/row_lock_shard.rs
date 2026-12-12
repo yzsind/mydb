@@ -657,7 +657,7 @@ impl ShardedRowLocks {
     }
 
     /// Release every row lock held by `txn_id` (commit / rollback). Returns the
-    /// freed `(table_id, row_id)` pairs so the caller can wake waiters.
+    /// notification keys, including any FIFO from which we removed a waiter.
     pub(crate) fn release_txn(&self, txn_id: u64) -> Vec<(u64, RowId)> {
         let entry = self.txn_shard(txn_id).lock().remove(&txn_id);
         let Some(entry) = entry else {
@@ -772,13 +772,15 @@ impl ShardedRowLocks {
             }
 
             HeldLock::Row(table_id, row_id) | HeldLock::RowMode(table_id, row_id, _) => {
-                self.release_row_owner(*table_id, *row_id, txn_id);
-                freed.push((*table_id, *row_id));
+                if self.release_row_owner(*table_id, *row_id, txn_id) {
+                    freed.push((*table_id, *row_id));
+                }
             }
             HeldLock::Rows(table_id, rows) => {
                 for row_id in rows {
-                    self.release_row_owner(*table_id, *row_id, txn_id);
-                    freed.push((*table_id, *row_id));
+                    if self.release_row_owner(*table_id, *row_id, txn_id) {
+                        freed.push((*table_id, *row_id));
+                    }
                 }
             }
             // Unique / Table entries are never in the sharded row log.
@@ -786,7 +788,7 @@ impl ShardedRowLocks {
         }
     }
 
-    fn release_row_owner(&self, table_id: u64, row_id: RowId, txn_id: u64) {
+    fn release_row_owner(&self, table_id: u64, row_id: RowId, txn_id: u64) -> bool {
         let key = (table_id, row_id);
         let mut shard = self.row_shard(key).lock();
         let mut remove = false;
@@ -807,6 +809,10 @@ impl ShardedRowLocks {
         if let Some(mode) = released_mode {
             self.diagnostic_event(crate::util::lock_diagnostics::RELEASE, txn_id, key, mode);
         }
+        // Contended acquisitions enqueue under this same latch. A later
+        // arrival will observe the released state before deciding to wait.
+        // Skip building and revisiting a notification list for cold rows.
+        shard.row_waiters.contains_key(&key)
     }
 
     /// Batch fast path: acquire `mode` on every row that is immediately
@@ -1287,6 +1293,35 @@ pub(crate) fn row_lock_sharding_enabled() -> bool {
 #[cfg(test)]
 mod audit_reinstate_tests {
     use super::*;
+
+    #[test]
+    fn release_targets_the_contended_rows_and_preserves_fifo() {
+        let rows = ShardedRowLocks::new();
+        let hot = RowId::new(7, 5);
+        for slot in 0..12 {
+            assert!(matches!(
+                rows.try_acquire(1, 77, RowId::new(7, slot), LockMode::Exclusive, true),
+                RowAcquireOutcome::Acquired { .. }
+            ));
+        }
+        for txn in [2, 3] {
+            assert!(matches!(
+                rows.try_acquire(txn, 77, hot, LockMode::Exclusive, true),
+                RowAcquireOutcome::Conflict { .. }
+            ));
+        }
+        assert_eq!(rows.release_txn(1), vec![(77, hot)]);
+        assert!(matches!(
+            rows.try_acquire(2, 77, hot, LockMode::Exclusive, true),
+            RowAcquireOutcome::Acquired { .. }
+        ));
+        assert_eq!(rows.release_txn(2), vec![(77, hot)]);
+        assert!(matches!(
+            rows.try_acquire(3, 77, hot, LockMode::Exclusive, true),
+            RowAcquireOutcome::Acquired { .. }
+        ));
+        assert!(rows.release_txn(3).is_empty());
+    }
 
     #[test]
     fn deadlock_detection_rechecks_released_owner_before_fifo_reentry() {
