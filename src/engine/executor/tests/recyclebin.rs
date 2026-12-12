@@ -1443,3 +1443,39 @@ fn recyclebin_performance_probe() {
     )
     .unwrap();
 }
+
+#[test]
+fn release_hunt_restore_check_names_follow_destination_contract() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let engine = open_test_engine(dir.path());
+    engine
+        .execute("CREATE TABLE t(a INT, CONSTRAINT pos CHECK(a>0))")
+        .unwrap();
+    engine.execute("DROP TABLE t").unwrap();
+    let name = engine.db.recyclebin_entries().unwrap()[0].name();
+    engine.execute(&format!("RESTORE TABLE {name}")).unwrap();
+    assert_eq!(
+        engine.db.table("t").unwrap().check_constraints[0].name,
+        "pos"
+    );
+    engine.execute("DROP TABLE t").unwrap();
+    let name = engine.db.recyclebin_entries().unwrap()[0].name();
+    engine
+        .execute(&format!("RESTORE TABLE {name} TO t2"))
+        .unwrap();
+    assert_eq!(
+        engine.db.table("t2").unwrap().check_constraints[0].name,
+        "t2_chk_1"
+    );
+    assert_eq!(
+        engine
+            .execute("INSERT INTO t2 VALUES(-1)")
+            .unwrap_err()
+            .code(),
+        3819
+    );
+    engine
+        .execute("ALTER TABLE t2 DROP CHECK t2_chk_1")
+        .unwrap();
+    engine.execute("INSERT INTO t2 VALUES(-1)").unwrap();
+}

@@ -30,9 +30,9 @@ Starts the IO/SQL threads of a MySQL→wodenbase channel; START SLAVE is a depre
 
 ## Privileges, Results, and Operational Details
 
-Requires REPLICATION_SLAVE_ADMIN. Omitted FOR CHANNEL means `default`, not every configured channel. IO_THREAD and SQL_THREAD can be selected in either comma-separated order. UNTIL is a SQL-apply condition and is invalid with IO_THREAD alone. SQL_BEFORE/AFTER_GTIDS use valid UUID interval sets; SQL_AFTER_MTS_GAPS is accepted in the single-applier model.
+Requires REPLICATION_SLAVE_ADMIN. Omitted FOR CHANNEL means `default`, not every configured channel. IO_THREAD and SQL_THREAD can be selected in either comma-separated order. UNTIL is a SQL-apply condition and is invalid with IO_THREAD alone. SQL_BEFORE/AFTER_GTIDS use valid UUID interval sets; SQL_AFTER_MTS_GAPS stops at the first transaction boundary in the single-applier model, including anonymous transactions.
 
-START returns after starting/requesting the configured threads. Check SHOW REPLICA STATUS for actual IO connection, SQL apply, errors and target GTID attainment. The source must provide ROW/FULL and a consistent initialized dataset.
+START returns after starting/requesting the configured threads. Check SHOW REPLICA STATUS for actual IO connection, SQL apply, errors and target GTID attainment. The source must provide ROW/FULL, a consistent initialized dataset, and a readable nonempty `@@global.server_uuid`. Source identity is required for crash-safe row receipts; an unavailable identity stops IO with error 1236 instead of accepting transactions that cannot be safely deduplicated after a crash. Older relay row transactions without a source UUID are rejected before replay; reinitialize such a channel from a consistent snapshot. Invalid GTID sequence numbers and row events without a preceding TABLE_MAP also stop IO with error 1236.
 
 ## Examples
 

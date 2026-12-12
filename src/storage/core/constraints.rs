@@ -929,7 +929,16 @@ fn check_constraint_passes(
             format!("CHECK constraint '{}' is not executable", check.name),
         ));
     };
-    let value = program.eval(table, values)?;
+    let value = program.eval(table, values).map_err(|err| {
+        // Invalid numeric text makes the CHECK invalid, regardless of the
+        // predicate's truth value. Preserve other failures (including resource
+        // and cancellation errors) instead of disguising them as violations.
+        if err.code() == crate::error::catalog::ER_TRUNCATED_WRONG_VALUE.code().get() {
+            check_constraint_error(&check.name)
+        } else {
+            err
+        }
+    })?;
     Ok(matches!(value, Value::Null) || crate::engine::expr::truthy(&value))
 }
 

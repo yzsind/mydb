@@ -2430,14 +2430,6 @@ pub(super) fn parse_stmt_execute_with_long_data(
             }
             continue;
         }
-        if is_null {
-            let value = StmtParamValue::Null;
-            if let Some(name) = parameter_names.get(idx).filter(|name| !name.is_empty()) {
-                query_attributes.push((name.clone(), value.clone()));
-            }
-            values.push(value);
-            continue;
-        }
         let StmtParamType { ty, unsigned } = *types.get(idx).ok_or_else(|| {
             "COM_STMT_EXECUTE declared more parameters than bound types".to_string()
         })?;
@@ -2470,6 +2462,14 @@ pub(super) fn parse_stmt_execute_with_long_data(
             } else {
                 StmtParamValue::Bytes(bytes)
             };
+            if let Some(name) = parameter_names.get(idx).filter(|name| !name.is_empty()) {
+                query_attributes.push((name.clone(), value.clone()));
+            }
+            values.push(value);
+            continue;
+        }
+        if is_null {
+            let value = StmtParamValue::Null;
             if let Some(name) = parameter_names.get(idx).filter(|name| !name.is_empty()) {
                 query_attributes.push((name.clone(), value.clone()));
             }
@@ -4309,7 +4309,10 @@ mod tests {
         assert!(parsed.param_types.is_some());
         payload[9] = 1;
         let parsed = parse_stmt_execute_params(&payload, 1, None, Some(&long_data), false).unwrap();
-        assert_eq!(parsed.params.as_slice(), &[StmtParamValue::Null]);
+        assert_eq!(
+            parsed.params.as_slice(),
+            &[StmtParamValue::Binary(b"hello world".to_vec())]
+        );
         let parsed = parse_stmt_execute_params(&payload, 1, None, None, false).unwrap();
         assert_eq!(parsed.params.as_slice(), &[StmtParamValue::Null]);
     }
@@ -5458,12 +5461,19 @@ mod release_report_tests {
 mod report1204_tests {
     use super::*;
     #[test]
-    fn report1204_null_bitmap_overrides_long_data() {
+    fn release_hunt_long_data_overrides_null_bitmap() {
         for ty in [MYSQL_TYPE_VAR_STRING, MYSQL_TYPE_BLOB] {
             let execute = vec![7, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, ty, 0];
             let long_data = vec![Some(b"long data".to_vec())];
             let result =
                 parse_stmt_execute_params(&execute, 1, None, Some(&long_data), false).unwrap();
+            let expected = if ty == MYSQL_TYPE_BLOB {
+                StmtParamValue::Binary(b"long data".to_vec())
+            } else {
+                StmtParamValue::Bytes(b"long data".to_vec())
+            };
+            assert_eq!(result.params.as_slice(), &[expected]);
+            let result = parse_stmt_execute_params(&execute, 1, None, None, false).unwrap();
             assert_eq!(result.params.as_slice(), &[StmtParamValue::Null]);
         }
     }

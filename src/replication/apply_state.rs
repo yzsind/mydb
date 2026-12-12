@@ -403,6 +403,11 @@ fn write_current_row_receipt(
 
 impl ChannelRunner {
     fn row_receipt_guard(&self, record: &RelayRecord) -> Result<RowReceiptGuard, QueryError> {
+        if record.source_uuid.trim().is_empty() {
+            return Err(crate::error::catalog::ER_SOURCE_FATAL_ERROR_READING_BINLOG.error(
+                "relay row transaction has no source UUID; cannot safely recover row receipts; reinitialize the channel from a consistent snapshot",
+            ));
+        }
         let key = replication_property_key("rows", &self.status_snapshot().channel, b"");
         let value = serde_json::to_string(&RowReceipt {
             source_uuid: record.source_uuid.clone(),
