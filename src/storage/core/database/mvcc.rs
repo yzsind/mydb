@@ -698,6 +698,15 @@ impl Database {
         }
     }
 
+    /// Slot GC publishes this contiguous prefix after removing the status
+    /// entries. A live read-only slot in the prefix cannot own a heap version.
+    /// Historical reads still need the actual commit SCN from the ledger.
+    #[inline]
+    fn heap_writer_retired(&self, writer: u64) -> bool {
+        let watermark = self.min_retained_txn_id.load(Ordering::Acquire);
+        watermark != 0 && writer <= watermark
+    }
+
     fn row_version_visible(&self, header: RowHeader, txn: TxnView) -> Result<bool, QueryError> {
         if header.last_txn_id == txn.txn_id {
             return Ok(true);
@@ -734,15 +743,7 @@ impl Database {
             };
             return Ok(commit.commit_scn <= txn.snapshot_scn);
         }
-        // FAST PATH 0: `min_retained_txn_id` proves that every writer id at or
-        // below it has no retained slot (committed and visible to every live
-        // snapshot, or a declared read-only transaction that owns no heap
-        // header). Its slot-status mirror entries are removed before the
-        // watermark is published, so checking it first is equivalent to a
-        // mirror miss followed by FAST PATH 2, without taking a shard lock and
-        // probing a hash map for every row last written by an old transaction.
-        let watermark = self.min_retained_txn_id.load(Ordering::Acquire);
-        if watermark > 0 && header.last_txn_id <= watermark {
+        if self.heap_writer_retired(header.last_txn_id) {
             return Ok(true);
         }
         // FAST PATH: probe the lock-free atomic slot-status mirror. A hit
@@ -1118,21 +1119,20 @@ impl Database {
         table_id: u64,
         row: &MvccStoredRow,
     ) -> Result<(), QueryError> {
-        let status = if row.header.last_txn_id != txn.txn_id {
-            self.slot_status_cache
-                .lookup(row.header.last_txn_id)
-                .map(|(s, _)| s)
-                .or_else(|| {
-                    self.txns_read()
-                        .ok()
-                        .and_then(|guard| guard.status(row.header.last_txn_id))
-                })
-        } else {
-            None
-        };
-        if row.header.last_txn_id != txn.txn_id
-            && matches!(status, Some(TxnStatus::Active) | Some(TxnStatus::Prepared))
+        if row.header.last_txn_id == txn.txn_id || self.heap_writer_retired(row.header.last_txn_id)
         {
+            return Ok(());
+        }
+        let status = self
+            .slot_status_cache
+            .lookup(row.header.last_txn_id)
+            .map(|(s, _)| s)
+            .or_else(|| {
+                self.txns_read()
+                    .ok()
+                    .and_then(|guard| guard.status(row.header.last_txn_id))
+            });
+        if matches!(status, Some(TxnStatus::Active) | Some(TxnStatus::Prepared)) {
             // Enqueue ourselves on the row's wait list (deadlock detection)
             // and yield via the lock-wait pending error so the caller's retry
             // loop re-reads the row at the latest committed version after the

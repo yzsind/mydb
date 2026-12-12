@@ -32052,6 +32052,117 @@ fn heap_extent_baseline_preparation_does_not_hold_the_wal_latch() {
 }
 
 #[test]
+fn composite_integer_reservations_are_exact_and_survive_savepoint_replay() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let db = open_memory_test_db(dir.path());
+    let first = db.begin_txn().unwrap();
+    let other = db.begin_txn().unwrap();
+    let key = |prefix: i64, suffix| {
+        IndexKey::from(vec![KeyPart::UInt(u64::MAX), KeyPart::Int(prefix), suffix])
+    };
+    let batch = |prefix| {
+        (-4..=3)
+            .rev()
+            .map(|n| (9, "Pk", key(prefix, KeyPart::Int(n))))
+            .collect()
+    };
+    db.lock_unique_keys_nonblocking(first.txn_id, batch(1))
+        .unwrap();
+    let reserved = key(1, KeyPart::Int(0));
+    assert!(!db
+        .unique_reservations
+        .may_reserve_key(first.txn_id, 9, "pk", &reserved));
+    assert!(db
+        .unique_reservations
+        .may_reserve_key(other.txn_id, 9, "pk", &reserved));
+    let sp = db.statement_savepoint(first.txn_id).unwrap();
+    db.lock_unique_keys_nonblocking(first.txn_id, batch(2))
+        .unwrap();
+    {
+        let manager = db.lock_manager_read();
+        assert_eq!(manager.unique_range_locks().count(), 2);
+        assert_eq!(manager.unique_key_lock_count(), 16);
+        let mut actual = collect_prepared_locks(&manager, first.txn_id)
+            .unwrap()
+            .into_iter()
+            .map(|entry| match entry {
+                crate::wal::PreparedLockEntry::UniqueKey { key_bytes, .. } => {
+                    serde_json::from_slice::<IndexKey>(&key_bytes).unwrap()
+                }
+                _ => panic!("unexpected lock type"),
+            })
+            .collect::<Vec<_>>();
+        actual.sort();
+        let expected = (1..=2)
+            .flat_map(|prefix| (-4..=3).map(move |n| key(prefix, KeyPart::Int(n))))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+    }
+    let free = |key: IndexKey| {
+        db.lock_manager_read().unique_key_uncontended(
+            other.txn_id,
+            9,
+            "pK",
+            &key,
+            &db.lock_owner_status(),
+        )
+    };
+    for n in [-4, -1, 3] {
+        assert!(!free(key(1, KeyPart::Int(n))));
+        assert!(!free(key(2, KeyPart::Int(n))));
+    }
+    assert!(free(key(3, KeyPart::Int(0))));
+    assert!(free(key(1, KeyPart::Int(4))));
+    assert!(free(key(1, KeyPart::UInt(1))));
+    assert!(free(IndexKey::from(vec![KeyPart::Int(1)])));
+    db.rollback_to_statement_savepoint(first.txn_id, sp)
+        .unwrap();
+    assert!(!free(key(1, KeyPart::Int(0))));
+    assert!(free(key(2, KeyPart::Int(0))));
+    db.lock_unique_keys_nonblocking(other.txn_id, batch(2))
+        .unwrap();
+    let err = db
+        .lock_unique_keys_nonblocking(other.txn_id, batch(1))
+        .unwrap_err();
+    assert!(is_lock_wait_pending_error(&err));
+    db.rollback_txn(other.txn_id).unwrap();
+    db.commit_txn(first.txn_id).unwrap();
+    assert_eq!(db.lock_manager_read().unique_key_lock_count(), 0);
+}
+
+#[test]
+fn composite_integer_reservations_never_cover_gaps_or_different_prefixes() {
+    let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
+    let db = open_memory_test_db(dir.path());
+    let key = |p, n| IndexKey::from(vec![KeyPart::Int(p), KeyPart::UInt(n)]);
+    for entries in [
+        [(1, 1), (1, 2), (1, 4), (1, 5)],
+        [(1, 1), (1, 2), (2, 3), (2, 4)],
+    ] {
+        let txn = db.begin_txn().unwrap();
+        let locks = entries
+            .into_iter()
+            .map(|(p, n)| (9, "pk", key(p, n)))
+            .collect();
+        db.lock_unique_keys_nonblocking(txn.txn_id, locks).unwrap();
+        let manager = db.lock_manager_read();
+        assert_eq!(manager.unique_range_locks().count(), 0);
+        assert_eq!(manager.unique_locks.len(), 4);
+        for (p, n) in [(1, 3), (2, 2), (2, 5)] {
+            assert!(manager.unique_key_uncontended(
+                txn.txn_id + 1,
+                9,
+                "pk",
+                &key(p, n),
+                &db.lock_owner_status(),
+            ));
+        }
+        drop(manager);
+        db.rollback_txn(txn.txn_id).unwrap();
+    }
+}
+
+#[test]
 fn canonical_integer_key_batches_use_existing_range_reservations() {
     let dir = tempfile::tempdir_in(crate::util::file::test_temp_dir()).unwrap();
     let db = open_memory_test_db(dir.path());

@@ -21,7 +21,7 @@ use crate::wal::{PreparedLockEntry, WalPayload, WalRecordType};
 
 use super::core::{error, RowId};
 use super::naming::{current_unix_ms, normalize_name};
-use super::schema::{IndexBound, IndexKey};
+use super::schema::{IndexBound, IndexKey, KeyPart};
 use super::undo::{UndoCreatorState, UndoRecord};
 use crate::util::cache_pad::CachePadded;
 
@@ -1584,6 +1584,22 @@ struct UniquePointSummary {
     version: u64,
 }
 
+impl UniquePointSummary {
+    fn add(&mut self, txn_id: u64) {
+        self.sole_owner = (self.count == 0).then_some(txn_id);
+        self.count += 1;
+        self.version = self.version.wrapping_add(1);
+    }
+
+    fn remove(&mut self) {
+        debug_assert!(self.count > 0, "unique reservation summary underflow");
+        self.count -= 1;
+        // A remaining colliding reservation can have a different owner.
+        self.sole_owner = None;
+        self.version = self.version.wrapping_add(1);
+    }
+}
+
 impl Default for UniqueReservationFilter {
     fn default() -> Self {
         Self {
@@ -1654,24 +1670,28 @@ impl UniqueReservationFilter {
         &self.point_keys[hash as usize & (UNIQUE_POINT_FILTER_BUCKETS - 1)]
     }
 
+    // Reuse the bounded point filter for composite runs. Collisions with
+    // other prefixes or individual keys can only force a directory lookup.
+    fn prefix_bucket(
+        &self,
+        table_id: u64,
+        index_name: &str,
+        prefix: &[KeyPart],
+    ) -> &parking_lot::RwLock<UniquePointSummary> {
+        let hash = self.hash.hash_one((table_id, index_name, prefix));
+        &self.point_keys[hash as usize & (UNIQUE_POINT_FILTER_BUCKETS - 1)]
+    }
+
     fn add_point(&self, key: &UniqueKeyLock, txn_id: u64) {
-        let mut state = self
-            .point_bucket(key.table_id, &key.index_name, &key.key)
-            .write();
-        state.sole_owner = (state.count == 0).then_some(txn_id);
-        state.count += 1;
-        state.version = state.version.wrapping_add(1);
+        self.point_bucket(key.table_id, &key.index_name, &key.key)
+            .write()
+            .add(txn_id);
     }
 
     fn remove_point(&self, key: &UniqueKeyLock) {
-        let mut state = self
-            .point_bucket(key.table_id, &key.index_name, &key.key)
-            .write();
-        debug_assert!(state.count > 0, "point reservation summary underflow");
-        state.count -= 1;
-        // A remaining colliding key can have a different owner. Do not guess.
-        state.sole_owner = None;
-        state.version = state.version.wrapping_add(1);
+        self.point_bucket(key.table_id, &key.index_name, &key.key)
+            .write()
+            .remove();
     }
 
     fn transfer_point(&self, key: &UniqueKeyLock, txn_id: u64) {
@@ -1687,13 +1707,25 @@ impl UniqueReservationFilter {
         &self.ranges[hash as usize % self.ranges.len()]
     }
 
-    fn add_range(&self, table_id: u64) {
+    fn add_range(&self, range: &UniqueKeyRangeLock, txn_id: u64) {
+        let table_id = range.table_id;
+        if !range.prefix.is_empty() {
+            self.prefix_bucket(table_id, &range.index_name, &range.prefix)
+                .write()
+                .add(txn_id);
+        }
         self.changed(table_id);
         self.add(table_id);
         self.range_bucket(table_id).fetch_add(1, Ordering::SeqCst);
     }
 
-    fn remove_range(&self, table_id: u64) {
+    fn remove_range(&self, range: &UniqueKeyRangeLock) {
+        let table_id = range.table_id;
+        if !range.prefix.is_empty() {
+            self.prefix_bucket(table_id, &range.index_name, &range.prefix)
+                .write()
+                .remove();
+        }
         self.changed(table_id);
         let previous = self.range_bucket(table_id).fetch_sub(1, Ordering::SeqCst);
         debug_assert!(previous > 0, "range reservation summary underflow");
@@ -1701,8 +1733,8 @@ impl UniqueReservationFilter {
     }
 
     /// An empty key bucket proves absence even while unrelated keys on the
-    /// same table are reserved. Collisions and all range reservations retain
-    /// the exact latched path. Publish counts before inserting a reservation
+    /// same table are reserved. Collisions and scalar ranges retain the
+    /// exact latched path. Publish counts before inserting a reservation
     /// and remove them only after removing its directory entry.
     pub(crate) fn may_reserve_key(
         &self,
@@ -1714,16 +1746,28 @@ impl UniqueReservationFilter {
         if !self.may_have_reservations(table_id) {
             return false;
         }
-        if self.range_bucket(table_id).load(Ordering::SeqCst) != 0 {
-            return true;
-        }
         let name = super::naming::normalize_name_cow(index_name);
         // Readers never wait or retain a bucket guard while entering the
         // lock manager. Writers hold the directory latch before this short
         // bucket latch, so there is no reverse latch order.
-        self.point_bucket(table_id, &name, key)
-            .try_read()
-            .is_none_or(|state| state.count != 0 && state.sole_owner != Some(txn_id))
+        let other = |bucket: &parking_lot::RwLock<UniquePointSummary>| {
+            bucket
+                .try_read()
+                .is_none_or(|state| state.count != 0 && state.sole_owner != Some(txn_id))
+        };
+        if self.range_bucket(table_id).load(Ordering::SeqCst) != 0 {
+            let Some((_, prefix)) = key.0.split_last() else {
+                return true;
+            };
+            if prefix.is_empty()
+                || !integer_range_prefix(prefix)
+                || other(self.prefix_bucket(table_id, &name, prefix))
+            {
+                return true;
+            }
+        }
+        // An unrelated point reservation may coexist with our own range.
+        other(self.point_bucket(table_id, &name, key))
     }
 
     /// `false` proves that no transaction reserves a unique key of `table_id`.
@@ -3366,8 +3410,11 @@ impl std::fmt::Debug for UniqueLockWait {
     }
 }
 
+// The prefix is part of the lock identity. Share it between the ordered
+// directory and the undo log, and borrow it for individual key probes.
+type UniqueRangeIdentity = (u64, Arc<str>, bool, Arc<[KeyPart]>);
 type UniqueRangeMap = hashbrown::HashMap<
-    (u64, Arc<str>, bool),
+    UniqueRangeIdentity,
     BTreeMap<i128, (Arc<UniqueKeyRangeLock>, u64)>,
     ahash::RandomState,
 >;
@@ -3377,6 +3424,7 @@ pub(crate) struct UniqueKeyRangeLock {
     pub(crate) table_id: u64,
     pub(crate) index_name: Arc<str>,
     unsigned: bool,
+    prefix: Arc<[KeyPart]>,
     first: i128,
     last: i128,
 }
@@ -3384,11 +3432,14 @@ pub(crate) struct UniqueKeyRangeLock {
 impl UniqueKeyRangeLock {
     pub(crate) fn keys(&self) -> impl Iterator<Item = IndexKey> + '_ {
         (self.first..=self.last).map(|value| {
-            IndexKey::from(vec![if self.unsigned {
-                super::schema::KeyPart::UInt(value as u64)
+            let mut parts = SmallVec::<[KeyPart; 4]>::with_capacity(self.prefix.len() + 1);
+            parts.extend(self.prefix.iter().cloned());
+            parts.push(if self.unsigned {
+                KeyPart::UInt(value as u64)
             } else {
-                super::schema::KeyPart::Int(value as i64)
-            }])
+                KeyPart::Int(value as i64)
+            });
+            IndexKey::from(parts)
         })
     }
 
@@ -3398,11 +3449,14 @@ impl UniqueKeyRangeLock {
 }
 
 #[derive(Hash)]
-struct UniqueRangeScope<'a>(u64, &'a str, bool);
+struct UniqueRangeScope<'a>(u64, &'a str, bool, &'a [KeyPart]);
 
-impl hashbrown::Equivalent<(u64, Arc<str>, bool)> for UniqueRangeScope<'_> {
-    fn equivalent(&self, other: &(u64, Arc<str>, bool)) -> bool {
-        self.0 == other.0 && self.1 == other.1.as_ref() && self.2 == other.2
+impl hashbrown::Equivalent<UniqueRangeIdentity> for UniqueRangeScope<'_> {
+    fn equivalent(&self, other: &UniqueRangeIdentity) -> bool {
+        self.0 == other.0
+            && self.1 == other.1.as_ref()
+            && self.2 == other.2
+            && self.3 == other.3.as_ref()
     }
 }
 
@@ -3412,14 +3466,29 @@ fn unique_range_owner(
     name: &str,
     key: &IndexKey,
 ) -> Option<u64> {
-    let (unsigned, value) = match key.0.as_slice() {
-        [super::schema::KeyPart::Int(value)] => (false, i128::from(*value)),
-        [super::schema::KeyPart::UInt(value)] => (true, i128::from(*value)),
+    if ranges.is_empty() {
+        return None;
+    }
+    let (suffix, prefix) = key.0.split_last()?;
+    // A text or collated prefix is always point-locked. Avoid computing
+    // its collation keys while holding the global directory latch.
+    if !integer_range_prefix(prefix) {
+        return None;
+    }
+    let (unsigned, value) = match suffix {
+        KeyPart::Int(value) => (false, i128::from(*value)),
+        KeyPart::UInt(value) => (true, i128::from(*value)),
         _ => return None,
     };
-    let entries = ranges.get(&UniqueRangeScope(table, name, unsigned))?;
+    let entries = ranges.get(&UniqueRangeScope(table, name, unsigned, prefix))?;
     let (_, (range, owner)) = entries.range(..=value).next_back()?;
     (value <= range.last).then_some(*owner)
+}
+
+fn integer_range_prefix(prefix: &[KeyPart]) -> bool {
+    prefix
+        .iter()
+        .all(|part| matches!(part, KeyPart::Int(_) | KeyPart::UInt(_)))
 }
 
 /// Borrow the normalized identity for non-mutating uniqueness probes. Hash
@@ -4664,7 +4733,30 @@ impl LockManager {
         first: i128,
         last: i128,
     ) -> Result<bool, QueryError> {
-        if self.unique_point_tables.contains_key(&table_id) || first > last {
+        self.try_lock_integer_suffix_range(
+            txn_id,
+            table_id,
+            index_name,
+            &[],
+            unsigned,
+            first..=last,
+        )
+    }
+
+    pub(crate) fn try_lock_integer_suffix_range(
+        &mut self,
+        txn_id: u64,
+        table_id: u64,
+        index_name: &str,
+        prefix: &[KeyPart],
+        unsigned: bool,
+        bounds: std::ops::RangeInclusive<i128>,
+    ) -> Result<bool, QueryError> {
+        let (first, last) = bounds.into_inner();
+        if self.unique_point_tables.contains_key(&table_id)
+            || first > last
+            || !integer_range_prefix(prefix)
+        {
             return Ok(false);
         }
         let valid = if unsigned {
@@ -4679,7 +4771,12 @@ impl LockManager {
             return Ok(false);
         };
         let name: Arc<str> = normalize_name(index_name).into();
-        let scope = (table_id, Arc::clone(&name), unsigned);
+        let prefix = if prefix.is_empty() {
+            Arc::<[KeyPart]>::default()
+        } else {
+            Arc::from(prefix)
+        };
+        let scope = (table_id, Arc::clone(&name), unsigned, Arc::clone(&prefix));
         if self.unique_ranges.get(&scope).is_some_and(|entries| {
             entries
                 .range(..=last)
@@ -4694,10 +4791,11 @@ impl LockManager {
             table_id,
             index_name: name,
             unsigned,
+            prefix,
             first,
             last,
         });
-        self.unique_point_tables.filter.add_range(table_id);
+        self.unique_point_tables.filter.add_range(&range, txn_id);
         entries.insert(first, (Arc::clone(&range), txn_id));
         self.unique_range_keys += count;
         self.lock_log
@@ -4761,6 +4859,7 @@ impl LockManager {
                     range.table_id,
                     Arc::clone(&range.index_name),
                     range.unsigned,
+                    Arc::clone(&range.prefix),
                 );
                 if let Some(entries) = unique_ranges.get_mut(&scope) {
                     if entries
@@ -4768,7 +4867,7 @@ impl LockManager {
                         .is_some_and(|(_, owner)| *owner == txn_id)
                     {
                         entries.remove(&range.first);
-                        point_tables.filter.remove_range(range.table_id);
+                        point_tables.filter.remove_range(&range);
                         *unique_range_keys = unique_range_keys.saturating_sub(range.len());
                     }
                     if entries.is_empty() {
@@ -7310,6 +7409,46 @@ mod group_commit_tests {
         assert!(manager
             .acquire_unique_key_lock(4, 9, "uk", &key(5), true, &active)
             .is_err());
+    }
+
+    #[test]
+    fn unique_key_summary_checks_composite_prefix_and_point_owners_independently() {
+        let mut manager = LockManager::default();
+        let summary = manager.unique_reservation_filter();
+        let prefix = [KeyPart::Int(-3), KeyPart::UInt(77)];
+        let key = |n| IndexKey::from(vec![KeyPart::Int(-3), KeyPart::UInt(77), KeyPart::Int(n)]);
+        let active = |_| Some(TxnStatus::Active);
+        assert!(manager
+            .try_lock_integer_suffix_range(1, 9, "Uk", &prefix, false, 1..=10)
+            .unwrap());
+        assert!(!summary.may_reserve_key(1, 9, "UK", &key(5)));
+        assert!(summary.may_reserve_key(2, 9, "uk", &key(5)));
+        let busy = summary.prefix_bucket(9, "uk", &prefix).write();
+        assert!(summary.may_reserve_key(1, 9, "uk", &key(1)));
+        drop(busy);
+        // Disjoint runs share one prefix bucket. Neither owner is unique.
+        assert!(manager
+            .try_lock_integer_suffix_range(2, 9, "uk", &prefix, false, 20..=30)
+            .unwrap());
+        assert!(summary.may_reserve_key(1, 9, "uk", &key(20)));
+        assert!(summary.may_reserve_key(2, 9, "uk", &key(1)));
+        manager.restore_savepoint_locks(2, 0);
+        assert!(summary.may_reserve_key(2, 9, "uk", &key(1)));
+        manager.unlock_txn(1);
+        assert!(!summary.may_have_reservations(9));
+
+        assert!(manager
+            .try_lock_integer_suffix_range(1, 9, "uk", &prefix, false, 1..=10)
+            .unwrap());
+        manager
+            .acquire_unique_key_lock(3, 9, "uk", &key(11), true, &active)
+            .unwrap();
+        assert!(summary.may_reserve_key(1, 9, "uk", &key(11)));
+        assert!(summary.may_reserve_key(3, 9, "uk", &key(1)));
+        manager.unlock_txn(1);
+        assert!(summary.may_reserve_key(1, 9, "uk", &key(11)));
+        manager.unlock_txn(3);
+        assert!(!summary.may_have_reservations(9));
     }
 
     #[test]

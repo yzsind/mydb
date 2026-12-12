@@ -1313,6 +1313,20 @@ impl Database {
     /// Arm the same bounded WAL buffer used by write-first transactions,
     /// retaining every earlier buffered record when this is called again.
     pub(crate) fn enable_txn_wal_buffering_for_write(&self, txn_id: u64) -> Result<(), QueryError> {
+        // Only a persistent read-write transaction can have an armed buffer.
+        // Mid-transaction drains retain that flag. Check the live slot as well:
+        // an outstanding buffer alone does not authorize writes after XA PREPARE.
+        let buffering = self.config.durability != DurabilityMode::Memory
+            && txn_wal_buffer_feature_enabled();
+        if buffering
+            && txn_wal_buffering_active(&self.log, txn_id)
+            && self
+                .slot_status_cache
+                .lookup(txn_id)
+                .is_some_and(|(status, _)| status == TxnStatus::Active)
+        {
+            return self.ensure_operational();
+        }
         // A temporary-table statement may have allocated this slot without
         // WAL. Serialize promotion with undo appends, including parallel DML.
         let head = self.undo_head_for_statement(txn_id)?;
@@ -1340,7 +1354,7 @@ impl Database {
                 true,
             )?;
         }
-        if self.config.durability == DurabilityMode::Memory || !txn_wal_buffer_feature_enabled() {
+        if !buffering {
             return Ok(());
         }
         let eligible = {

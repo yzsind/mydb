@@ -4173,18 +4173,17 @@ impl Database {
         if locks.is_empty() {
             return Ok(());
         }
-        // Encoded batches already contain canonical index keys. Reuse the
-        // same exact integer-range reservation as the row-value entry point;
-        // this covers ascending/descending contiguous keys without allocating
-        // one lock identity per key. Conflicts and all other shapes retain
-        // the point-lock path, including its wait and rollback bookkeeping.
+        // Only coalesce a complete, gap-free run of canonical keys. A
+        // constant integer prefix keeps the serialized key of each logical
+        // lock exact, including when reconstructing locks for XA PREPARE.
         if locks.len() > 1 {
-            let number = |key: &IndexKey| match key.0.as_slice() {
-                [KeyPart::Int(value)] => Some((false, i128::from(*value))),
-                [KeyPart::UInt(value)] => Some((true, i128::from(*value))),
+            let (table_id, index_name, first_key) = &locks[0];
+            let prefix = &first_key.0[..first_key.0.len().saturating_sub(1)];
+            let number = |key: &IndexKey| match key.0.split_last()? {
+                (KeyPart::Int(value), p) if p == prefix => Some((false, i128::from(*value))),
+                (KeyPart::UInt(value), p) if p == prefix => Some((true, i128::from(*value))),
                 _ => None,
             };
-            let (table_id, index_name, first_key) = &locks[0];
             if let (Some((unsigned, first)), Some((next_unsigned, second))) =
                 (number(first_key), number(&locks[1].2))
             {
@@ -4198,13 +4197,13 @@ impl Database {
                     })
                 {
                     let last = first + step * (locks.len() - 1) as i128;
-                    if self.lock_manager().try_lock_integer_range(
+                    if self.lock_manager().try_lock_integer_suffix_range(
                         txn_id,
                         *table_id,
                         index_name,
+                        prefix,
                         unsigned,
-                        first.min(last),
-                        first.max(last),
+                        first.min(last)..=first.max(last),
                     )? {
                         return Ok(());
                     }
