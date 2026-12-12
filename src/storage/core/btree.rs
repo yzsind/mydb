@@ -618,10 +618,8 @@ pub(crate) struct IndexFile {
     root_frame_hint: AtomicFrameHint,
     root_routing: OnceLock<arc_swap::ArcSwapOption<RootRoutingCache>>,
     root_routing_reads: AtomicU8,
-    /// One additional hot internal routing image. Leaves always remain pinned.
-    internal_routing: OnceLock<arc_swap::ArcSwapOption<RootRoutingCache>>,
-    internal_routing_page: AtomicU64,
-    internal_routing_reads: AtomicU8,
+    /// Bounded internal node hints. Leaves always remain pinned during use.
+    internal_routing: [InternalRoutingSlot; INTERNAL_ROUTING_SLOTS],
     /// Serializes structural B-tree changes (split/merge/root/meta).
     /// Ordinary leaf-only DML can hold this in shared mode and rely on
     /// per-leaf latches; any fallback that may change topology takes it
@@ -3240,9 +3238,7 @@ impl IndexFile {
             root_frame_hint: AtomicFrameHint::empty(),
             root_routing: OnceLock::new(),
             root_routing_reads: AtomicU8::new(0),
-            internal_routing: OnceLock::new(),
-            internal_routing_page: AtomicU64::new(0),
-            internal_routing_reads: AtomicU8::new(0),
+            internal_routing: Default::default(),
             structure_lock: Arc::new(parking_lot::RwLock::new(())),
             split_prepare: parking_lot::Mutex::new(()),
             meta_state: parking_lot::Mutex::new(IndexMetaState { meta, meta_image }),
@@ -3301,9 +3297,7 @@ impl IndexFile {
             root_frame_hint: AtomicFrameHint::empty(),
             root_routing: OnceLock::new(),
             root_routing_reads: AtomicU8::new(0),
-            internal_routing: OnceLock::new(),
-            internal_routing_page: AtomicU64::new(0),
-            internal_routing_reads: AtomicU8::new(0),
+            internal_routing: Default::default(),
             structure_lock: Arc::new(parking_lot::RwLock::new(())),
             split_prepare: parking_lot::Mutex::new(()),
             meta_state: parking_lot::Mutex::new(IndexMetaState { meta, meta_image }),
@@ -3604,9 +3598,7 @@ impl IndexFile {
             root_frame_hint: AtomicFrameHint::empty(),
             root_routing: OnceLock::new(),
             root_routing_reads: AtomicU8::new(0),
-            internal_routing: OnceLock::new(),
-            internal_routing_page: AtomicU64::new(0),
-            internal_routing_reads: AtomicU8::new(0),
+            internal_routing: Default::default(),
             structure_lock: Arc::new(parking_lot::RwLock::new(())),
             split_prepare: parking_lot::Mutex::new(()),
             meta_state: parking_lot::Mutex::new(IndexMetaState { meta, meta_image }),
@@ -4030,9 +4022,7 @@ impl IndexFile {
             root_frame_hint: AtomicFrameHint::empty(),
             root_routing: OnceLock::new(),
             root_routing_reads: AtomicU8::new(0),
-            internal_routing: OnceLock::new(),
-            internal_routing_page: AtomicU64::new(0),
-            internal_routing_reads: AtomicU8::new(0),
+            internal_routing: Default::default(),
             structure_lock: Arc::new(parking_lot::RwLock::new(())),
             split_prepare: parking_lot::Mutex::new(()),
             meta_state: parking_lot::Mutex::new(IndexMetaState { meta, meta_image }),
@@ -14671,7 +14661,12 @@ impl<'a> LeafPayloadHeader<'a> {
     /// Resolve the two widths once per lookup, rather than dispatching on
     /// layout, target kind and both widths at every binary-search probe.
     #[inline]
-    fn lower_bound_scalar(&self, target: FastScalarTarget) -> Result<usize, QueryError> {
+    fn lower_bound_scalar(
+        &self,
+        target: FastScalarTarget,
+        floor: usize,
+    ) -> Result<usize, QueryError> {
+        debug_assert!(floor <= self.count);
         if self.key_layout == KEY_LAYOUT_COMPACT_INT2 {
             if let FastScalarTarget::Int2(first, second) = target {
                 let aux = self.layout_aux.ok_or_else(|| {
@@ -14681,15 +14676,33 @@ impl<'a> LeafPayloadHeader<'a> {
                     )
                 })?;
                 let packed = match (aux.width1, aux.width2) {
-                    (1, 1) => self.lower_bound_packed_int2::<1, 1>(first, second, aux.col2_base)?,
-                    (1, 2) => self.lower_bound_packed_int2::<1, 2>(first, second, aux.col2_base)?,
-                    (1, 4) => self.lower_bound_packed_int2::<1, 4>(first, second, aux.col2_base)?,
-                    (2, 1) => self.lower_bound_packed_int2::<2, 1>(first, second, aux.col2_base)?,
-                    (2, 2) => self.lower_bound_packed_int2::<2, 2>(first, second, aux.col2_base)?,
-                    (2, 4) => self.lower_bound_packed_int2::<2, 4>(first, second, aux.col2_base)?,
-                    (4, 1) => self.lower_bound_packed_int2::<4, 1>(first, second, aux.col2_base)?,
-                    (4, 2) => self.lower_bound_packed_int2::<4, 2>(first, second, aux.col2_base)?,
-                    (4, 4) => self.lower_bound_packed_int2::<4, 4>(first, second, aux.col2_base)?,
+                    (1, 1) => {
+                        self.lower_bound_packed_int2::<1, 1>(first, second, aux.col2_base, floor)?
+                    }
+                    (1, 2) => {
+                        self.lower_bound_packed_int2::<1, 2>(first, second, aux.col2_base, floor)?
+                    }
+                    (1, 4) => {
+                        self.lower_bound_packed_int2::<1, 4>(first, second, aux.col2_base, floor)?
+                    }
+                    (2, 1) => {
+                        self.lower_bound_packed_int2::<2, 1>(first, second, aux.col2_base, floor)?
+                    }
+                    (2, 2) => {
+                        self.lower_bound_packed_int2::<2, 2>(first, second, aux.col2_base, floor)?
+                    }
+                    (2, 4) => {
+                        self.lower_bound_packed_int2::<2, 4>(first, second, aux.col2_base, floor)?
+                    }
+                    (4, 1) => {
+                        self.lower_bound_packed_int2::<4, 1>(first, second, aux.col2_base, floor)?
+                    }
+                    (4, 2) => {
+                        self.lower_bound_packed_int2::<4, 2>(first, second, aux.col2_base, floor)?
+                    }
+                    (4, 4) => {
+                        self.lower_bound_packed_int2::<4, 4>(first, second, aux.col2_base, floor)?
+                    }
                     _ => {
                         return Err(error(
                             crate::error::catalog::ER_GET_ERRNO,
@@ -14704,20 +14717,22 @@ impl<'a> LeafPayloadHeader<'a> {
         }
         if self.key_layout == KEY_LAYOUT_GENERIC {
             match target {
-                FastScalarTarget::Int(a) => return self.lower_bound_generic_ints([a], target),
+                FastScalarTarget::Int(a) => {
+                    return self.lower_bound_generic_ints([a], target, floor)
+                }
                 FastScalarTarget::Int2(a, b) => {
-                    return self.lower_bound_generic_ints([a, b], target)
+                    return self.lower_bound_generic_ints([a, b], target, floor)
                 }
                 FastScalarTarget::Int3(a, b, c) => {
-                    return self.lower_bound_generic_ints([a, b, c], target)
+                    return self.lower_bound_generic_ints([a, b, c], target, floor)
                 }
                 FastScalarTarget::Int4(a, b, c, d) => {
-                    return self.lower_bound_generic_ints([a, b, c, d], target)
+                    return self.lower_bound_generic_ints([a, b, c, d], target, floor)
                 }
                 FastScalarTarget::UInt(_) => {}
             }
         }
-        let mut lo = 0usize;
+        let mut lo = floor;
         let mut hi = self.count;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
@@ -14735,8 +14750,9 @@ impl<'a> LeafPayloadHeader<'a> {
         &self,
         values: [i64; N],
         target: FastScalarTarget,
+        floor: usize,
     ) -> Result<usize, QueryError> {
-        let mut lo = 0usize;
+        let mut lo = floor;
         let mut hi = self.count;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
@@ -14782,6 +14798,7 @@ impl<'a> LeafPayloadHeader<'a> {
         first: i64,
         second: i64,
         second_base: i64,
+        floor: usize,
     ) -> Result<Option<usize>, QueryError> {
         let max_first = (1u64 << (FIRST * 8)) - 1;
         let max_second = (1u64 << (SECOND * 8)) - 1;
@@ -14799,11 +14816,8 @@ impl<'a> LeafPayloadHeader<'a> {
             return Ok(None);
         }
         let target = ((a as u64) << (SECOND * 8)) | b as u64;
-        let mut lo = 0usize;
-        let mut hi = self.count;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let slot = self.read_slot(mid);
+        let packed_at = |index: usize| -> Result<u64, QueryError> {
+            let slot = self.read_slot(index);
             let start = slot.offset as usize;
             let end = start + FIRST + SECOND;
             if usize::from(slot.len) < FIRST + SECOND || end > self.slot_array_start {
@@ -14828,8 +14842,25 @@ impl<'a> LeafPayloadHeader<'a> {
             for i in 0..SECOND {
                 right |= u64::from(bytes[FIRST + i]) << (8 * i);
             }
-            let value = (left << (SECOND * 8)) | right;
-            if value < target {
+            Ok((left << (SECOND * 8)) | right)
+        };
+        // With a common leading part and dense suffixes the second delta
+        // predicts the slot. Verify both sides of the lower bound: a duplicate
+        // at the predicted position must not hide an earlier matching row.
+        let candidate = b as usize;
+        if a == 0
+            && candidate >= floor
+            && candidate < self.count
+            && packed_at(candidate)? == target
+            && (candidate == floor || packed_at(candidate - 1)? < target)
+        {
+            return Ok(Some(candidate));
+        }
+        let mut lo = floor;
+        let mut hi = self.count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if packed_at(mid)? < target {
                 lo = mid + 1;
             } else {
                 hi = mid;
@@ -21691,7 +21722,7 @@ fn lookup_leaf_page_bytes_one(
     }
 
     if let Some(scalar_target) = hdr.fast_scalar_target(target) {
-        let lo = hdr.lower_bound_scalar(scalar_target)?;
+        let lo = hdr.lower_bound_scalar(scalar_target, 0)?;
         if lo >= hdr.count {
             return Ok(LeafSingleLookupResult {
                 row: None,
@@ -21814,7 +21845,7 @@ fn lookup_leaf_page_bytes(buf: &[u8], target: &IndexKey) -> Result<LeafLookupRes
     // Skip `IndexKey` reconstruction at every binary-search mid; compare
     // the scalar directly off the page.
     if let Some(scalar_target) = hdr.fast_scalar_target(target) {
-        let lo = hdr.lower_bound_scalar(scalar_target)?;
+        let lo = hdr.lower_bound_scalar(scalar_target, 0)?;
         let mut rows = Vec::new();
         let mut saw_greater = false;
         let mut i = lo;
@@ -22134,6 +22165,8 @@ fn lookup_leaf_entries_many_page_bytes_projected<K, E>(
             while lo < hdr.count && compare_at(lo)? == std::cmp::Ordering::Less {
                 lo += 1;
             }
+        } else if let Some(target) = scalar_target {
+            lo = hdr.lower_bound_scalar(target, search_floor)?;
         } else {
             let mut hi = hdr.count;
             while lo < hi {
@@ -22217,18 +22250,7 @@ fn lookup_leaf_entries_many_keyed_page_bytes(
     for (key_offset, target) in keys.iter().enumerate() {
         if exact {
             if let Some(scalar_target) = hdr.fast_scalar_target(target) {
-                let mut lo = search_floor;
-                let mut hi = hdr.count;
-                while lo < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    let (ord, _) = hdr.cmp_scalar_at(mid, scalar_target)?;
-                    if ord == std::cmp::Ordering::Less {
-                        lo = mid + 1;
-                    } else {
-                        hi = mid;
-                    }
-                }
-
+                let lo = hdr.lower_bound_scalar(scalar_target, search_floor)?;
                 let mut saw_greater = false;
                 let mut i = lo;
                 while i < hdr.count {
